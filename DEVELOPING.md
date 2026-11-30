@@ -21,10 +21,10 @@ scripts/try.sh --undo         # it didn't work out: everything back as it was
 scripts/try.sh --done         # it works: keep it and drop the backup
 ```
 
-- The backup holds the replaced mod folders, their `data/<mod>`, `keys.json` and `layouts/`, from before the first try. `--undo` restores all of them, so key and layout edits made while trying go too.
+- The backup holds the replaced mod folders, their `data/<mod>`, `keys.json` and `layouts/`, from before the first try. `--undo` restores all of them, so key and layout edits made while trying go too. A layout you created while trying stays; switch away from it and delete it if it uses a mod you undid.
 - A mod you already have keeps its `.herdr-mods-version`, so `updates` and `installed` still see the released version.
 - `updates` and `installed` look themselves up by name, so try them under their own names. For other mods you can instead copy them under a new name and point a cloned layout at them (`herdr-app do layout.clone`, then `layout.switch` back and forth).
-- `HERDR_APP_HOME` and `XDG_STATE_HOME` move the Herdr home and the backup, as they do elsewhere.
+- `HERDR_APP_HOME` and `XDG_STATE_HOME` move the Herdr home and the backup. An open try only works with the home it was made for, and `release.sh` only sees it under the same `XDG_STATE_HOME`.
 
 ## Releasing
 
