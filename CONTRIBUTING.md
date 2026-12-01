@@ -1,4 +1,4 @@
-# Developing
+# Contributing
 
 How changes get from an idea to a release without breaking the Herdr you use every day.
 
@@ -26,7 +26,7 @@ scripts/try.sh --done         # it works: keep it and drop the backup
 - `updates` and `installed` look themselves up by name, so try them under their own names. For other mods you can instead copy them under a new name and point a cloned layout at them (`herdr-app do layout.clone`, then `layout.switch` back and forth).
 - `HERDR_APP_HOME` and `XDG_STATE_HOME` move the Herdr home and the backup. An open try only works with the home it was made for, and `release.sh` only sees it under the same `XDG_STATE_HOME`.
 
-## Releasing
+## Releasing (maintainer)
 
 1. Merge the branch into `main` once its try is done (`try.sh --done`).
 2. For a new mod, add it to `CATALOG` in `installed/mods/installed/main.js` and to the README tables.
