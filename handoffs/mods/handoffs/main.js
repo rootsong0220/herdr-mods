@@ -39,7 +39,8 @@ export function summaryOf(text, max = 400) {
     if (!s || /^#{1,6} /.test(s)) { if (para.length) break; continue; }
     para.push(s);
   }
-  const s = para.join(" ");
+  // Absolute paths shrink to …/<file>: a scratchpad path can fill half the preview. Not URLs (the lookbehind).
+  const s = para.join(" ").replace(/(?<![\w:/.~-])(?:~\/|\/)(?:[^\s/`]+\/)+([^\s/`]+)/g, "…/$1");
   return s.length > max ? s.slice(0, max).trimEnd() + "…" : s;
 }
 
