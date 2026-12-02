@@ -7,13 +7,13 @@ A popup that lists your handoff documents (`~/.claude/handoffs/<repo>/*.md` and 
 - A popup at the top of the window, 40px down, 760px wide, up to 80% of the window height. Its background is `popover`, with 18px padding, a 10px gap and 13px text.
 - **Header:** `Handoffs  (N)` (15px, semibold, `foreground`), N being the number of documents listed.
 - **Filter box:** 36px tall, radius 9, 1px `accent` border, `background` fill, placeholder `Resume from a handoff: filter by repo, file or title…`. It has focus as soon as the popup opens.
-- **List:** at most 480px tall, rows 30px tall, radius 7, 10px side padding and gap. Each row:
-  - The repo folder name (11.5px `accent`, 150px, truncated), blank for a shared document directly in `~/.claude/handoffs`.
-  - The document's first `# ` heading (`foreground`, truncates; cut at 160 characters), or the file name when it has none.
-  - The file name (11px `dim`, at most 220px, truncated), when a heading was shown.
-  - `folder not found` (11px `dim`) when the repo's folder wasn't found (see below).
-  - When the file was last changed: `just now`, `12m ago`, `3h ago`, `5d ago` (11px `dim`, 56px).
+- **List:** shows at most 7 rows (308px), rows 44px tall, radius 7, 10px side padding, two lines 2px apart. Each row:
+  - **First line:** the document's first `# ` heading across the whole row (`foreground`, truncates; cut at 160 characters), or the file name when it has none. A leading `<repo>: ` or `<repo> ` is dropped, since the repo is on the second line.
+  - **Second line** (11px `dim`, truncates), joined with ` · `: the repo folder name (left out for a shared document directly in `~/.claude/handoffs`), the file name (when a heading was shown), `folder not found` when the repo's folder wasn't found (see below), and when the file was last changed: `just now`, `12m ago`, `3h ago`, `5d ago`.
   - The selected row and the hovered row have the `hover` background.
+- **Preview** of the selected document, below the list: 270px tall whatever it holds, a 1px `border` line on top, 10px side and top padding, 4px gap. Empty when nothing is selected.
+  - The first paragraph after the `# ` heading (12px `foreground`, 18px lines, at most 5 lines): headings skipped, lines joined with spaces, markdown left as is, cut after 400 characters with `…`.
+  - The `## ` headings, one per line (11.5px `dim`, truncated), at most 6, then `+N more` (11px `dim`).
 - When nothing is listed: `Scanning…`, `No handoff matches`, or `No handoff documents in <folder>`.
 - **Footer** (11px, `dim`): `↑↓ move · Enter resume in a new tab · Esc close`, starting with `Scanning… · ` while documents are read.
 
@@ -44,7 +44,8 @@ A popup that lists your handoff documents (`~/.claude/handoffs/<repo>/*.md` and 
 
 ## Watch out
 
-- Popups size to their content. Give the list a definite height (`min(480, rows × 30)`), or it collapses to 0.
+- Popups size to their content. Give the list a definite height (`min(7, rows) × 44`), or it collapses to 0. The preview has a fixed height so moving the cursor doesn't resize the popup.
+- The heading, first paragraph and `## ` headings all come from the one read of each document while scanning (`stripRepo`, `summaryOf`, `sectionsOf`); the preview reads nothing.
 - Focus the input in `init` and once more 600ms later. Opening the overlay can take focus back from the first call.
 - `fs/promises` refuses paths outside the home folder, so a root outside it never matches and those repos open in home.
 - A repo folder is looked for only one level under each root. A repo that is itself a root, or sits deeper, opens in home with `folder not found`.

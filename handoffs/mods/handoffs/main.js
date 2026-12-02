@@ -11,6 +11,10 @@ const HANDOFFS = [".claude", "handoffs"];
 const LIMIT = 100;
 const DEFAULT_AGENT = ["claude"];
 const TIMEOUT_MS = 10000;
+const ROW = 44;
+const VISIBLE_ROWS = 7;
+const SECTIONS = 6;
+const PREVIEW = 270;
 
 const json = (text) => { try { return JSON.parse(text); } catch { return null; } };
 const read = (path) => readTextFile(path).catch(() => null);
@@ -21,6 +25,25 @@ export function ago(ms, now) {
   const m = Math.floor((now - ms) / 60000);
   return m < 1 ? "just now" : m < 60 ? `${m}m ago` : m < 1440 ? `${Math.floor(m / 60)}h ago` : `${Math.floor(m / 1440)}d ago`;
 }
+
+// The title without a leading "<repo>: " or "<repo> ": the repo is on the row's second line.
+export const stripRepo = (title, repo) =>
+  (repo && (title.startsWith(`${repo}: `) || title.startsWith(`${repo} `)) && title.slice(title.indexOf(" ", repo.length) + 1).trim()) || title;
+
+// The first paragraph after the "# " title (headings skipped), lines joined with spaces, cut near max.
+export function summaryOf(text, max = 400) {
+  const lines = text.split(/\r?\n/);
+  const para = [];
+  for (const line of lines.slice(lines.findIndex((l) => /^# /.test(l)) + 1)) {
+    const s = line.trim();
+    if (!s || /^#{1,6} /.test(s)) { if (para.length) break; continue; }
+    para.push(s);
+  }
+  const s = para.join(" ");
+  return s.length > max ? s.slice(0, max).trimEnd() + "…" : s;
+}
+
+export const sectionsOf = (text) => [...text.matchAll(/^## +(.+)$/gm)].map((m) => m[1].trim());
 
 // "<seconds>\t<path>" for every .md one or two levels under dir.
 async function listFiles(dir, win) {
@@ -72,7 +95,10 @@ export async function scan(homeDir, sep) {
   for (const d of docs) {
     if (!folders.has(d.repo)) folders.set(d.repo, await folderFor(d.repo, rootDirs, homeDir, sep));
     d.folder = folders.get(d.repo);
-    d.title = (await read(d.path))?.match(/^# +(.+)$/m)?.[1].trim().slice(0, 160) ?? "";
+    const text = (await read(d.path)) ?? "";
+    d.title = stripRepo(text.match(/^# +(.+)$/m)?.[1].trim() ?? "", d.repo).slice(0, 160);
+    d.summary = summaryOf(text);
+    d.sections = sectionsOf(text);
   }
   return { dir, agent, docs };
 }
@@ -116,6 +142,8 @@ export default class Handoffs extends View {
     const rows = this.rows();
     this.at = Math.min(this.at, Math.max(0, rows.length - 1));
     const now = Date.now();
+    const cur = rows[this.at];
+    const more = cur ? cur.sections.length - SECTIONS : 0;
     return v_flex()
       .id("handoffs")
       .track_focus(this.handle)
@@ -142,16 +170,22 @@ export default class Handoffs extends View {
         !rows.length
           ? div().h(30).text_color(t.dim).child(this.data === null ? "Scanning…" : this.data.docs.length ? "No handoff matches" : `No handoff documents in ${this.data.dir}`)
           // Popups size to content: the list needs a definite height or it collapses to 0.
-          : v_flex().id("ho-list").h(Math.min(480, rows.length * 30)).overflow_y_scrollbar().track_scroll(this.scroll).children(
-            rows.map((d, i) => h_flex().id(`ho-${i}`).flex_none().h(30).px(10).gap(10).items_center().rounded(7).cursor_pointer()
+          : v_flex().id("ho-list").h(Math.min(VISIBLE_ROWS * ROW, rows.length * ROW)).overflow_y_scrollbar().track_scroll(this.scroll).children(
+            rows.map((d, i) => v_flex().id(`ho-${i}`).flex_none().h(ROW).px(10).gap(2).justify_center().rounded(7).cursor_pointer()
               .when(i === this.at, (el) => el.bg(t.hover))
               .hover((s) => s.bg(t.hover))
               .on_click(() => this.open(d))
-              .child(div().w(150).flex_none().truncate().text_size(11.5).text_color(t.accent).child(d.repo))
-              .child(div().flex_1().truncate().text_color(t.foreground).child(d.title || d.file))
-              .when(!!d.title, (el) => el.child(div().max_w(220).truncate().text_size(11).text_color(t.dim).child(d.file)))
-              .when(d.folder === null, (el) => el.child(div().flex_none().text_size(11).text_color(t.dim).child("folder not found")))
-              .child(div().w(56).flex_none().text_size(11).text_color(t.dim).child(ago(d.mtime, now))))),
+              .child(div().truncate().text_color(t.foreground).child(d.title || d.file))
+              .child(div().truncate().text_size(11).text_color(t.dim)
+                .child([d.repo, d.title ? d.file : "", d.folder === null ? "folder not found" : "", ago(d.mtime, now)].filter(Boolean).join(" · "))))),
+      )
+      // Fixed height, so moving the cursor doesn't resize the popup.
+      .child(
+        v_flex().id("ho-preview").flex_none().h(PREVIEW).overflow_hidden().gap(4).px(10).pt(10).border_t(1).border_color(t.border).children(!cur ? [] : [
+          ...(cur.summary ? [div().flex_none().max_h(5 * 18).overflow_hidden().mb(4).text_size(12).line_height("18px") /* a bare number is a multiplier here */.text_color(t.foreground).child(cur.summary)] : []),
+          ...cur.sections.slice(0, SECTIONS).map((s) => div().flex_none().truncate().text_size(11.5).text_color(t.dim).child(s)),
+          ...(more > 0 ? [div().flex_none().text_size(11).text_color(t.dim).child(`+${more} more`)] : []),
+        ]),
       )
       .child(div().text_size(11).text_color(t.dim).child(`${this.data === null ? "Scanning… · " : ""}↑↓ move · Enter resume in a new tab · Esc close`));
   }
