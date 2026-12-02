@@ -12,7 +12,7 @@ A popup that lists your handoff documents (`~/.claude/handoffs/<repo>/*.md` and 
   - **Second line** (11px `dim`, truncates), joined with ` · `: the repo folder name (left out for a shared document directly in `~/.claude/handoffs`), the file name (when a heading was shown), `folder not found` when the repo's folder wasn't found (see below), and when the file was last changed: `just now`, `12m ago`, `3h ago`, `5d ago`.
   - **The selected row** ends with two buttons: `Read` (`Ctrl+O`) and `Resume` (`Enter`). `Read` is left out when the Viewer mod isn't installed (see below).
   - **Buttons:** 24px tall, radius 6, 8px side padding, 1px `border`, `background` fill, `raised` on hover, an 11.5px `foreground` label and its key in 10.5px `dim`, as in the Projects and Installed mods.
-  - The selected row and the hovered row have the `hover` background.
+  - The selected row and the hovered row have the `hover` background. Hovering a row selects it, so the preview and the buttons follow the pointer, as in Installed.
 - **Preview** of the selected document, below the list: 270px tall whatever it holds, a 1px `border` line on top, 10px side and top padding, 4px gap. Empty when nothing is selected.
   - The first paragraph after the `# ` heading (12px `foreground`, 18px lines, at most 5 lines): headings skipped, lines joined with spaces, markdown left as is, absolute paths (`/…` and `~/…`, not web addresses) shortened to `…/<file>`, cut after 400 characters with `…`.
   - The `## ` headings, one per line (11.5px `dim`, truncated), at most 6, then `+N more` (11px `dim`).

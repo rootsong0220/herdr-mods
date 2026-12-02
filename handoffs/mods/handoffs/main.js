@@ -199,6 +199,7 @@ export default class Handoffs extends View {
             rows.map((d, i) => h_flex().id(`ho-${i}`).flex_none().h(ROW).px(10).gap(10).items_center().rounded(7).cursor_pointer()
               .when(i === this.at, (el) => el.bg(t.hover))
               .hover((s) => s.bg(t.hover))
+              .on_hover((hovered, cx) => { if (hovered && this.at !== i) { this.at = i; cx.notify(); } })
               .on_click(() => this.open(d))
               .child(v_flex().flex_1().min_w(0).gap(2)
                 .child(div().truncate().text_color(t.foreground).child(d.title || d.file))
