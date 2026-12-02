@@ -1,0 +1,59 @@
+# Handoffs
+
+A popup that lists your handoff documents (`~/.claude/handoffs/<repo>/*.md` and `~/.claude/handoffs/*.md`), newest first. Pick one and your agent starts in a new tab, in that repo's folder, asked to read the document and carry on.
+
+## What you see
+
+- A popup at the top of the window, 40px down, 760px wide, up to 80% of the window height. Its background is `popover`, with 18px padding, a 10px gap and 13px text.
+- **Header:** `Handoffs  (N)` (15px, semibold, `foreground`), N being the number of documents listed.
+- **Filter box:** 36px tall, radius 9, 1px `accent` border, `background` fill, placeholder `Resume from a handoff: filter by repo, file or title…`. It has focus as soon as the popup opens.
+- **List:** at most 480px tall, rows 30px tall, radius 7, 10px side padding and gap. Each row:
+  - The repo folder name (11.5px `accent`, 150px, truncated), blank for a shared document directly in `~/.claude/handoffs`.
+  - The document's first `# ` heading (`foreground`, truncates; cut at 160 characters), or the file name when it has none.
+  - The file name (11px `dim`, at most 220px, truncated), when a heading was shown.
+  - `folder not found` (11px `dim`) when the repo's folder wasn't found (see below).
+  - When the file was last changed: `just now`, `12m ago`, `3h ago`, `5d ago` (11px `dim`, 56px).
+  - The selected row and the hovered row have the `hover` background.
+- When nothing is listed: `Scanning…`, `No handoff matches`, or `No handoff documents in <folder>`.
+- **Footer** (11px, `dim`): `↑↓ move · Enter resume in a new tab · Esc close`, starting with `Scanning… · ` while documents are read.
+
+## How it behaves
+
+- **Order:** newest change first, at most 100 documents. Folders starting with `.` are skipped.
+- **Filter:** split what you typed on whitespace. A row stays if every word appears, ignoring case, in its repo, file name or heading. Typing moves the cursor to the first row.
+- **Cursor:** ↑/↓ move it and wrap around at both ends.
+- **Enter or a click** closes the popup, then runs `terminal.open {argv: [...agent, "<document path> 를 읽고 이어서 진행해 주세요."], folder, place: "tab", name: "resume <repo>"}` (`resume handoff` for a shared document).
+  - **agent:** `agent` in `<Herdr home>/herdr-mods.json` (a non-empty list of strings, as the Installed mod reads it), else `["claude"]`.
+  - **folder:** a folder named like the repo directly under one of the `roots` in `<Herdr home>/projects.json` (the Projects mod's file), in the order they are listed. A shared document, or a repo named like your home folder, opens in home. Not found: home, and the row says `folder not found`.
+- **Esc** closes the popup.
+- **Opening:** no key is bound. `ctrl-shift-h` is free in Herdr's default keys; add `{ "global": { "ctrl-shift-h": "mod.open:handoffs" } }` to your `keys.json`, or use `mod.open {"name":"handoffs"}` with the name the mod was installed under.
+
+## Built from
+
+- **`mod.json`:** `place: "none"`, title `Handoffs`, and the overlay `{ "kind": "popup", "at": "top", "offset": 40, "width": 760, "height": 0.8 }`.
+- **The folder:** `HANDOFFS` in `main.js`, `.claude/handoffs` under `home()` on every platform.
+- **Listing documents** (`fs/promises` has no `stat`, so the change time comes from a command, 10 s each):
+  - Linux: `find <folder> -mindepth 1 -maxdepth 2 -type f -name '*.md' -printf '%T@\t%p\n'`.
+  - macOS: BSD `find` has no `-printf`, so the same `find` runs `-exec stat -f '%m%t%N' {} +`.
+  - Windows: PowerShell `Get-ChildItem -LiteralPath '<folder>' -Filter *.md -File -Recurse -Depth 1`, printing Unix seconds and the full path. The path goes inside the script as a quoted literal, with `'` and curly quotes doubled.
+- **Finding folders:** `exists(<root>/<repo>)` from the mod's `fs/promises`.
+- **The platform:** `window()` is null outside a window (`herdr-app check`), so the platform is told from `home()`: a drive letter (`C:`) means Windows.
+- **`herdr`:** `home()`, `appHome()`, `readTextFile`, `exec`, `run("terminal.open")`, `props().overlay`, `closeOverlay`, `theme()`.
+- **`gpui-base`:** `InputState`/`Input` for the filter, `ScrollHandle` for the list.
+- **What it reaches:** no network. It reads the handoff documents, `projects.json` and `herdr-mods.json`, and never writes.
+
+## Watch out
+
+- Popups size to their content. Give the list a definite height (`min(480, rows × 30)`), or it collapses to 0.
+- Focus the input in `init` and once more 600ms later. Opening the overlay can take focus back from the first call.
+- `fs/promises` refuses paths outside the home folder, so a root outside it never matches and those repos open in home.
+- A repo folder is looked for only one level under each root. A repo that is itself a root, or sits deeper, opens in home with `folder not found`.
+- The prompt is Korean, as the documents it reads are.
+- Tested on Linux. The macOS and Windows listings are written but untested.
+
+## Done when
+
+- `herdr-app check mods/handoffs` passes.
+- The bound key (or `mod.open:handoffs`) opens the popup with the filter focused, the newest document first.
+- Type part of a repo name and press Enter: a new tab named `resume <repo>` opens in that repo's folder, and the agent starts reading the document.
+- A document directly in `~/.claude/handoffs` opens in home, with a blank repo column.

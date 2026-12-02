@@ -28,6 +28,7 @@ const CATALOG = [
   ["inbox", "inbox", "Popup of every agent, the ones that need you first"],
   ["recent", "recent", "Recently visited tabs; open it and Enter flips between the last two"],
   ["projects", "projects", "Switch spaces and open project folders from one popup"],
+  ["handoffs", "handoffs", "Pick a handoff document and resume it with your agent in a new tab"],
   ["viewer", "viewer", "Ctrl-click a path or a web address to see it in a pane beside the terminal"],
   ["sysmon", "sysmon-status", "CPU and memory meter in the status bar", "linux"],
   ["updates", "updates", "A toast when a new herdr-mods version is out"],
