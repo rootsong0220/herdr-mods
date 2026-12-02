@@ -1,10 +1,11 @@
 // Resume work from a handoff document: ~/.claude/handoffs/<repo>/*.md and ~/.claude/handoffs/*.md,
 // newest first. Type to filter, ↑/↓ Enter to open your agent in a new tab, in the repo's folder under
-// a projects.json root, asked to read the document and carry on. Esc to leave.
+// a projects.json root, asked to read the document and carry on. Ctrl+O reads it in a Viewer pane
+// beside the focused one, when the viewer mod is installed. Esc to leave.
 
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, ScrollHandle } from "gpui-base";
-import { appHome, checking, closeOverlay, exec, home, props, readTextFile, run, theme } from "herdr";
+import { appHome, checking, closeOverlay, exec, focused, home, panes, props, readTextFile, run, setShared, theme } from "herdr";
 import { exists } from "fs/promises";
 
 const HANDOFFS = [".claude", "handoffs"];
@@ -15,6 +16,9 @@ const ROW = 44;
 const VISIBLE_ROWS = 7;
 const SECTIONS = 6;
 const PREVIEW = 270;
+// The viewer mod's install name and the shared key its panes watch (viewer/mods/viewer/link.js).
+const VIEWER = "viewer";
+const VIEWER_SHOW = "viewer.show";
 
 const json = (text) => { try { return JSON.parse(text); } catch { return null; } };
 const read = (path) => readTextFile(path).catch(() => null);
@@ -101,7 +105,8 @@ export async function scan(homeDir, sep) {
     d.summary = summaryOf(text);
     d.sections = sectionsOf(text);
   }
-  return { dir, agent, docs };
+  const viewer = (await read(`${appHome()}/mods/${VIEWER}/mod.json`)) !== null;
+  return { dir, agent, docs, viewer };
 }
 
 export default class Handoffs extends View {
@@ -138,6 +143,16 @@ export default class Handoffs extends View {
     });
   }
 
+  // As viewer's link.js shows a clicked file: reuse the tab's viewer pane, else split the focused pane.
+  show(d) {
+    const f = focused();
+    closeOverlay(props().overlay);
+    if (!d || !f?.tab) return;
+    const found = { target: d.path, kind: "markdown", line: null };
+    if (panes().some((p) => p.mod === VIEWER && p.tab === f.tab)) setShared(VIEWER_SHOW, { tab: f.tab, ...found, n: Date.now() });
+    else run("pane.split", { direction: "right", pane: f.pane ?? undefined, mod: VIEWER, props: { ...found, tab: f.tab } });
+  }
+
   render() {
     const t = theme();
     const rows = this.rows();
@@ -145,6 +160,14 @@ export default class Handoffs extends View {
     const now = Date.now();
     const cur = rows[this.at];
     const more = cur ? cur.sections.length - SECTIONS : 0;
+    const canRead = Boolean(this.data?.viewer);
+    // A press on a button must not reach the row under it (that would resume).
+    const button = (id, label, key, act) => h_flex().id(id).flex_none().h(24).px(8).gap(6).items_center().rounded(6)
+      .border_1().border_color(t.border).bg(t.background).text_size(11.5).text_color(t.foreground).cursor_pointer()
+      .hover((s) => s.bg(t.raised))
+      .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+      .on_click((_e, cx) => { cx.stop_propagation(); act(); })
+      .child(label).child(div().text_size(10.5).text_color(t.dim).child(key));
     return v_flex()
       .id("handoffs")
       .track_focus(this.handle)
@@ -156,6 +179,7 @@ export default class Handoffs extends View {
       .text_size(13)
       .on_key_down((e, cx) => {
         if (e.key === "escape") return closeOverlay(props().overlay);
+        if (canRead && cur && e.modifiers.control && e.key === "o") return this.show(cur);
         if (!rows.length || (e.key !== "down" && e.key !== "up")) return;
         this.at = (this.at + (e.key === "down" ? 1 : rows.length - 1)) % rows.length;
         this.scroll.scroll_to_item(this.at);
@@ -172,13 +196,17 @@ export default class Handoffs extends View {
           ? div().h(30).text_color(t.dim).child(this.data === null ? "Scanning…" : this.data.docs.length ? "No handoff matches" : `No handoff documents in ${this.data.dir}`)
           // Popups size to content: the list needs a definite height or it collapses to 0.
           : v_flex().id("ho-list").h(Math.min(VISIBLE_ROWS * ROW, rows.length * ROW)).overflow_y_scrollbar().track_scroll(this.scroll).children(
-            rows.map((d, i) => v_flex().id(`ho-${i}`).flex_none().h(ROW).px(10).gap(2).justify_center().rounded(7).cursor_pointer()
+            rows.map((d, i) => h_flex().id(`ho-${i}`).flex_none().h(ROW).px(10).gap(10).items_center().rounded(7).cursor_pointer()
               .when(i === this.at, (el) => el.bg(t.hover))
               .hover((s) => s.bg(t.hover))
               .on_click(() => this.open(d))
-              .child(div().truncate().text_color(t.foreground).child(d.title || d.file))
-              .child(div().truncate().text_size(11).text_color(t.dim)
-                .child([d.repo, d.title ? d.file : "", d.folder === null ? "folder not found" : "", ago(d.mtime, now)].filter(Boolean).join(" · "))))),
+              .child(v_flex().flex_1().min_w(0).gap(2)
+                .child(div().truncate().text_color(t.foreground).child(d.title || d.file))
+                .child(div().truncate().text_size(11).text_color(t.dim)
+                  .child([d.repo, d.title ? d.file : "", d.folder === null ? "folder not found" : "", ago(d.mtime, now)].filter(Boolean).join(" · "))))
+              .when(i === this.at, (el) => el
+                .when(canRead, (el) => el.child(button(`ho-read-${i}`, "Read", "Ctrl+O", () => this.show(d))))
+                .child(button(`ho-resume-${i}`, "Resume", "Enter", () => this.open(d)))))),
       )
       // Fixed height, so moving the cursor doesn't resize the popup.
       .child(
@@ -188,6 +216,6 @@ export default class Handoffs extends View {
           ...(more > 0 ? [div().flex_none().text_size(11).text_color(t.dim).child(`+${more} more`)] : []),
         ]),
       )
-      .child(div().text_size(11).text_color(t.dim).child(`${this.data === null ? "Scanning… · " : ""}↑↓ move · Enter resume in a new tab · Esc close`));
+      .child(div().text_size(11).text_color(t.dim).child(`${this.data === null ? "Scanning… · " : ""}↑↓ move · Enter resume in a new tab${canRead ? " · Ctrl+O read in a viewer pane" : ""} · Esc close`));
   }
 }
