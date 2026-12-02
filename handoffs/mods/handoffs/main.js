@@ -87,7 +87,7 @@ export default class Handoffs extends View {
     this.at = 0;
     this.scroll = ScrollHandle.new();
     this.input = InputState.new({ placeholder: "Resume from a handoff: filter by repo, file or title…" });
-    this.input.on("change", (_e, cx) => { this.filter = this.input.value(); this.at = 0; cx.notify(); });
+    this.input.on("change", (_e, cx) => { this.filter = this.input.value(); this.at = 0; this.scroll.scroll_to_item(0); cx.notify(); });
     this.input.on("submit", () => this.open(this.rows()[this.at]));
     this.input.focus();
     this.handle = cx.focus_handle();
