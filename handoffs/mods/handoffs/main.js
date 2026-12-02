@@ -39,8 +39,8 @@ export function summaryOf(text, max = 400) {
     if (!s || /^#{1,6} /.test(s)) { if (para.length) break; continue; }
     para.push(s);
   }
-  // Absolute paths shrink to …/<file>: a scratchpad path can fill half the preview. Not URLs (the lookbehind).
-  const s = para.join(" ").replace(/(?<![\w:/.~-])(?:~\/|\/)(?:[^\s/`]+\/)+([^\s/`]+)/g, "…/$1");
+  // Absolute paths shrink to …/<file>: a scratchpad path can fill half the preview. The lookbehind keeps URLs, query values and relative paths (Korean too) whole.
+  const s = para.join(" ").replace(/(?<![\p{L}\p{N}_:/.~=?&%-])(?:~\/|\/)(?:[^\s/`]+\/)+([^\s/`]+)/gu, "…/$1");
   return s.length > max ? s.slice(0, max).trimEnd() + "…" : s;
 }
 
