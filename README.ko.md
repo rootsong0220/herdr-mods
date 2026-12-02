@@ -15,12 +15,13 @@
 | [`viewer/`](viewer/RECIPE.md) | mod | 터미널의 경로나 웹 주소를 Ctrl/Cmd-클릭하면 바로 옆 pane에 보여줍니다. 코드(클릭한 줄로 이동), markdown, 이미지, 웹페이지를 지원하고, agent가 repo 기준으로 쓴 상대 경로도 찾습니다. |
 | [`updates/`](updates/RECIPE.md) | mod | 이 repo의 새 버전이 나오면 toast로 알립니다 (하루 한 번 확인). 레이아웃에 0px 칸이 하나 필요합니다 |
 | [`installed/`](installed/RECIPE.md) | mod | 사이드바의 `Mods` 줄에서 이 repo로 설치한 mod 목록을 엽니다. 버전과 쓰는 곳을 보여 주고, 버튼으로 agent를 띄워 mod 하나를 업데이트하거나 지웁니다 (제안 키 `alt-m`) |
+| [`handoffs/`](handoffs/RECIPE.md) | mod | 에이전트 handoff 문서(`~/.claude/handoffs`)를 최신순으로 미리보기와 함께 보여 주는 팝업. Enter로 그 repo 폴더에서 agent를 띄워 이어서 진행하고, Ctrl+O로 문서 전체를 Viewer pane에서 읽습니다 (제안 키 `ctrl-shift-h`) |
 
 버전별 변경 내역은 [`CHANGELOG.md`](CHANGELOG.md)에 있습니다.
 
 ## 지원 OS와 요구 사항
 
-모두 Linux에서 Herdr 0.1.16–0.1.17로 만들고 검증했습니다. "코드상 지원"은 해당 OS를 고려해 작성했지만 실제로 돌려 보지는 않았다는 뜻입니다.
+모두 Linux에서 Herdr 0.1.16–0.1.18로 만들고 검증했습니다. "코드상 지원"은 해당 OS를 고려해 작성했지만 실제로 돌려 보지는 않았다는 뜻입니다.
 
 | 폴더 | Linux | macOS | Windows | Herdr | 그 밖에 필요한 것 |
 |---|---|---|---|---|---|
@@ -33,6 +34,7 @@
 | `viewer` | 검증 | 코드상 지원 | 코드상 지원 | **0.1.17 이상** (터미널 링크 처리) | Node 22 이상, `git`. 웹페이지·`.html`은 Chrome, Chromium 또는 Edge |
 | `updates` | 검증 | 코드상 지원 | 코드상 지원 | 0.1.16 이상 | `git` |
 | `installed` | 검증 (목록만) | 코드상 지원 | 코드상 지원 | 0.1.16 이상 | 버튼용 agent CLI (기본 `claude`) |
+| `handoffs` | 검증 | 코드상 지원 | 코드상 지원 | 0.1.17 이상 | agent CLI (기본 `claude`), Read에는 `viewer` |
 
 ## 설치
 
@@ -60,6 +62,7 @@ https://github.com/rootsong0220/herdr-mods/tree/main/all-in-one 을 내 Herdr에
 - https://github.com/rootsong0220/herdr-mods/tree/main/viewer
 - https://github.com/rootsong0220/herdr-mods/tree/main/updates
 - https://github.com/rootsong0220/herdr-mods/tree/main/installed
+- https://github.com/rootsong0220/herdr-mods/tree/main/handoffs
 
 각 폴더의 `RECIPE.md`는 설치하는 agent가 읽는 문서라 영어로만 제공합니다.
 
@@ -70,7 +73,7 @@ https://github.com/rootsong0220/herdr-mods/tree/main/all-in-one 을 내 Herdr에
 ```
 https://github.com/rootsong0220/herdr-mods 에서 설치한 항목을 최신 버전으로 업데이트해줘.
 - 최신 버전 태그는 그 README의 설치 문장과 같은 방법으로 받아 (태그를 git clone, 또는 태그의 zip). 웹 페이지나 raw.githubusercontent.com으로 읽지 마 (최대 5분 캐시됨).
-- 내 Herdr 홈에서 이 repo로 설치한 것을 찾아: mod(inbox, recent, projects, viewer, sysmon, updates, installed, 또는 설치할 때 바꾼 이름)와 레이아웃(all-in-one, sysmon-status).
+- 내 Herdr 홈에서 이 repo로 설치한 것을 찾아: mod(inbox, recent, projects, viewer, sysmon, updates, installed, handoffs, 또는 설치할 때 바꾼 이름)와 레이아웃(all-in-one, sysmon-status).
 - 각 mod의 .herdr-mods-version(예전 설치는 대신 .herdr-mods-commit)을 태그와 비교하고, 모든 파일을 repo 폴더와 diff로 비교해. diff 없이 최신이라고 판단하지 마.
 - 레이아웃은 repo의 것과 diff를 보여주고 바꾸기 전에 물어봐. 내가 직접 넣은 칸은 남겨.
 - updates(업데이트 알림)나 installed(사이드바 Mods 목록)가 설치돼 있지 않으면 각 RECIPE.md대로 설치할지 물어봐. 이 repo의 레이아웃에 그 칸이 이미 있으면 둘 다 필요해.

@@ -15,12 +15,13 @@ Mods and layouts for [Herdr](https://herdr.dev). Each folder is one entry. Its `
 | [`viewer/`](viewer/RECIPE.md) | mod | Ctrl/Cmd-click a path or web address in a terminal to see it in a pane beside it: code at the line, markdown, images, pages. Finds paths agents print relative to their repo. |
 | [`updates/`](updates/RECIPE.md) | mod | A toast when a newer version of this repo is out (checked once a day). Needs a 0px block in your layout |
 | [`installed/`](installed/RECIPE.md) | mod | A `Mods` row in the sidebar that opens the list of mods installed from this repo, with their versions and what uses them. Update or remove one with a button that starts your agent (suggested key `alt-m`) |
+| [`handoffs/`](handoffs/RECIPE.md) | mod | Popup of your agent handoff documents (`~/.claude/handoffs`), newest first, with a preview. Enter starts your agent in the repo's folder to carry on; Ctrl+O reads the whole document in a Viewer pane (suggested key `ctrl-shift-h`) |
 
 Versions and what changed in each: [`CHANGELOG.md`](CHANGELOG.md).
 
 ## Platforms and requirements
 
-Everything was built and tested on Linux with Herdr 0.1.16–0.1.17. "Written for" means the code handles that OS but nobody has run it there yet.
+Everything was built and tested on Linux with Herdr 0.1.16–0.1.18. "Written for" means the code handles that OS but nobody has run it there yet.
 
 | Folder | Linux | macOS | Windows | Herdr | Also needs |
 |---|---|---|---|---|---|
@@ -33,6 +34,7 @@ Everything was built and tested on Linux with Herdr 0.1.16–0.1.17. "Written fo
 | `viewer` | Tested | Written for | Written for | **0.1.17+** (terminal link handlers) | Node 22+, `git`; Chrome, Chromium or Edge for web pages and `.html` |
 | `updates` | Tested | Written for | Written for | 0.1.16+ | `git` |
 | `installed` | Tested (list only) | Written for | Written for | 0.1.16+ | An agent CLI for the buttons (`claude` by default) |
+| `handoffs` | Tested | Written for | Written for | 0.1.17+ | An agent CLI (`claude` by default); `viewer` for Read |
 
 ## Installing
 
@@ -60,6 +62,7 @@ Folders:
 - https://github.com/rootsong0220/herdr-mods/tree/main/viewer
 - https://github.com/rootsong0220/herdr-mods/tree/main/updates
 - https://github.com/rootsong0220/herdr-mods/tree/main/installed
+- https://github.com/rootsong0220/herdr-mods/tree/main/handoffs
 
 Each folder's `RECIPE.md` is written for the installing agent.
 
@@ -70,7 +73,7 @@ Installed mods are copies: they don't update by themselves. The [`updates`](upda
 ```
 Update what I installed from https://github.com/rootsong0220/herdr-mods to the latest version.
 - Get the latest version tag the way the install prompt in its README does (a git clone of the tag, or the tag's zip). Don't read the repo through web pages or raw.githubusercontent.com (cached up to 5 minutes).
-- Find what I installed from it in my Herdr home: the mods (inbox, recent, projects, viewer, sysmon, updates, installed, or the names they were installed under) and the layouts (all-in-one, sysmon-status).
+- Find what I installed from it in my Herdr home: the mods (inbox, recent, projects, viewer, sysmon, updates, installed, handoffs, or the names they were installed under) and the layouts (all-in-one, sysmon-status).
 - For each mod, compare its .herdr-mods-version (older installs have .herdr-mods-commit instead) with the tag, and diff every file against the repo folder. Don't call it up to date without a diff.
 - For each layout, show me the diff against the repo's and ask before changing it. Keep blocks I added myself.
 - If updates (the update notice) or installed (the Mods list in the sidebar) isn't installed, ask whether to install it, following its RECIPE.md. A layout from this repo that already has their blocks needs both.

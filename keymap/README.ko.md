@@ -44,6 +44,7 @@ agent에게 이 폴더 주소를 주세요. 예: "https://github.com/rootsong022
 | `ctrl-shift-r` | `pane.split:right` |
 | `ctrl-e` | `mod.open:recent` ([`recent`](../recent/RECIPE.md) 필요) |
 | `alt-m` | `mod.open:installed` ([`installed`](../installed/RECIPE.md) 필요) |
+| `ctrl-shift-h` | `mod.open:handoffs` ([`handoffs`](../handoffs/RECIPE.md) 필요) |
 | `ctrl-n` | `tab.new` |
 | `ctrl-b %` / `ctrl-b shift-5` | `pane.split:right` |
 | `ctrl-b "` / `ctrl-b shift-'` | `pane.split:down` |

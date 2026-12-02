@@ -37,6 +37,7 @@ Once you edit `keys.json`, Herdr stops updating it with new default shortcuts (s
 | `ctrl-shift-r` | `pane.split:right` |
 | `ctrl-e` | `mod.open:recent` (needs [`recent`](../recent/RECIPE.md)) |
 | `alt-m` | `mod.open:installed` (needs [`installed`](../installed/RECIPE.md)) |
+| `ctrl-shift-h` | `mod.open:handoffs` (needs [`handoffs`](../handoffs/RECIPE.md)) |
 | `ctrl-n` | `tab.new` |
 | `ctrl-b %` / `ctrl-b shift-5` | `pane.split:right` |
 | `ctrl-b "` / `ctrl-b shift-'` | `pane.split:down` |

@@ -2,6 +2,12 @@
 
 Versions are git tags. The install and update prompts in the README take the latest one, the [`updates`](updates/RECIPE.md) mod announces new ones, and [`installed`](installed/RECIPE.md) shows which one each mod is at. Release with `scripts/release.sh <X.Y.Z>` after adding its section here.
 
+## v0.1.2 — 2026-12-02
+
+- New mod `handoffs`: a popup of your agent handoff documents (`~/.claude/handoffs/<repo>/*.md`), newest first. Each row shows the title in full and `repo · file · age`; the selected one is previewed below (first paragraph and `##` sections). Enter (or `Resume`) starts your agent in a new tab, in that repo's folder under a `projects.json` root, asked to read the document and carry on. Ctrl+O (or `Read`) opens the whole document in a `viewer` pane beside you. Suggested key `ctrl-shift-h`, also in `keymap`.
+- `installed` offers `handoffs` under `Not installed`.
+- For contributors: `CONTRIBUTING.md` describes the branch, try and release flow; `scripts/try.sh` puts a branch's mods into your live Herdr with a backup and `--undo`.
+
 ## v0.1.1 — 2026-11-27
 
 - `installed`: a `Not installed` section lists this repo's mods you don't have yet, each with an Install button (ctrl+i) that starts your agent to install it.
