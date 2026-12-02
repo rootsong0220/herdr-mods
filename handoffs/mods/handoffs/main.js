@@ -179,7 +179,7 @@ export default class Handoffs extends View {
       .text_size(13)
       .on_key_down((e, cx) => {
         if (e.key === "escape") return closeOverlay(props().overlay);
-        if (canRead && cur && e.modifiers.control && e.key === "o") return this.show(cur);
+        if (canRead && cur && e.modifiers.control && !e.modifiers.shift && e.key === "o") { cx.stop_propagation(); return this.show(cur); }
         if (!rows.length || (e.key !== "down" && e.key !== "up")) return;
         this.at = (this.at + (e.key === "down" ? 1 : rows.length - 1)) % rows.length;
         this.scroll.scroll_to_item(this.at);
