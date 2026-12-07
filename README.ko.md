@@ -36,7 +36,7 @@
 | `updates` | 검증 | 코드상 지원 | 코드상 지원 | 0.1.16 이상 | `git` |
 | `installed` | 검증 (목록만) | 코드상 지원 | 코드상 지원 | 0.1.16 이상 | 버튼용 agent CLI (기본 `claude`) |
 | `handoffs` | 검증 | 코드상 지원 | 코드상 지원 | 0.1.17 이상 | agent CLI (기본 `claude`), Read에는 `viewer` |
-| `gitlab-mr` | 녹화한 GitLab 응답으로 화면만 확인. 쓰기 동작은 아직 실행 안 함 | 코드상 지원 | 코드상 지원 | 0.1.20 (이전 버전은 확인 안 함) | Herdr에서 보이는 로그인을 가진 `glab` (RECIPE 참고), Hand to agent에는 agent CLI |
+| `gitlab-mr` | 실제 GitLab으로 목록·상세·로그인·panel 확인. 쓰기 동작은 모두 실행해 보지는 않음 | 코드상 지원 | 코드상 지원 | 0.1.20 (이전 버전은 확인 안 함) | Herdr에서 보이는 로그인을 가진 `glab` (RECIPE 참고), Hand to agent에는 agent CLI |
 
 ## 설치
 

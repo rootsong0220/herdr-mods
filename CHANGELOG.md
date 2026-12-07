@@ -2,6 +2,11 @@
 
 Versions are git tags. The install and update prompts in the README take the latest one, the [`updates`](updates/RECIPE.md) mod announces new ones, and [`installed`](installed/RECIPE.md) shows which one each mod is at. Release with `scripts/release.sh <X.Y.Z>` after adding its section here.
 
+## v0.1.3 — 2026-12-07
+
+- New mod `gitlab-mr`: the GitLab merge requests you opened or review, from every project, without the browser. Lists open, merged or closed MRs, scoped to All, Mine or Review requested, 50 a page, with GitLab's own search. An MR shows its overview, pipeline and job logs, commits (each with its changes), diffs, and review threads, with descriptions and comments rendered as markdown. Reply, resolve, approve, merge, rebase and close from it; merge and close ask first and refuse if the MR changed meanwhile. Runs `glab api`, so glab must be logged in; a refused login shows a host field and a `Log in` button that runs `glab auth login` in a new tab. Opens as a popup (`mod.open:gitlab-mr`) or, placed in a layout, as a panel beside the panes; its RECIPE has the layout node and a `layout.toggle` key.
+- `installed` offers `gitlab-mr` under `Not installed`.
+
 ## v0.1.2 — 2026-12-02
 
 - New mod `handoffs`: a popup of your agent handoff documents (`~/.claude/handoffs/<repo>/*.md`), newest first. Each row shows the title in full and `repo · file · age`; the selected one is previewed below (first paragraph and `##` sections). Enter (or `Resume`) starts your agent in a new tab, in that repo's folder under a `projects.json` root, asked to read the document and carry on. Ctrl+O (or `Read`) opens the whole document in a `viewer` pane beside you. Suggested key `ctrl-shift-h`, also in `keymap`.

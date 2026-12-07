@@ -36,7 +36,7 @@ Everything was built and tested on Linux with Herdr 0.1.16–0.1.18. "Written fo
 | `updates` | Tested | Written for | Written for | 0.1.16+ | `git` |
 | `installed` | Tested (list only) | Written for | Written for | 0.1.16+ | An agent CLI for the buttons (`claude` by default) |
 | `handoffs` | Tested | Written for | Written for | 0.1.17+ | An agent CLI (`claude` by default); `viewer` for Read |
-| `gitlab-mr` | Screens checked with recorded GitLab responses; writes not yet run | Written for | Written for | 0.1.20 (older not checked) | `glab` logged in where Herdr can see it (see its RECIPE); an agent CLI for Hand to agent |
+| `gitlab-mr` | Tested with a real GitLab (lists, details, login, panel); not every write action has been run | Written for | Written for | 0.1.20 (older not checked) | `glab` logged in where Herdr can see it (see its RECIPE); an agent CLI for Hand to agent |
 
 ## Installing
 
