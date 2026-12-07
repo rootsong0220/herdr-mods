@@ -1,0 +1,127 @@
+# GitLab MR
+
+A popup for the GitLab merge requests waiting on you: the open ones where you're a reviewer and the open ones you opened, from every project. Open one to read it, check its pipeline, look through its commits and diffs, answer and resolve its discussion threads, approve it, and merge, rebase or close it, without going to the browser. Every call goes through `glab api`, so glab keeps the login and the host.
+
+## Requirements
+
+- **glab** (the GitLab CLI) on the `PATH` Herdr was started with, logged in to your GitLab. The response shapes were taken with glab 1.53 from GitLab 19.5.
+- **The login must reach Herdr.** `exec` runs glab with the environment Herdr itself was started with. A token kept only in a shell's `GITLAB_TOKEN` (set in a terminal, or by a tool that wraps your shell) is not there when Herdr was started from the desktop, and every call fails with `GitLab refused the login · 401 Unauthorized`. Fix it one of two ways:
+  - `glab auth login --hostname <host>` stores the token in glab's own config (`~/.config/glab-cli/config.yml`), which Herdr's glab reads. `glab auth status` saying `No token provided in configuration file` means the token lives only in the environment.
+  - Or start Herdr from an environment that has `GITLAB_TOKEN`.
+- **The host.** Outside a repo, `glab api` talks to glab's default host (`glab config get host`, `gitlab.com` unless changed). For any other GitLab, write `<Herdr home>/herdr-mods.json`: `{ "gitlab_host": "gitlab.example.com" }`. The mod passes it as `glab api --hostname`. glab 1.53 refuses a host with a port there (`invalid hostname`); use the host's name without the port when the API also answers there, or make it glab's default host with `glab config set -g host <host:port>`.
+- Herdr 0.1.20 (built and tried there; older versions not checked). Optional: an agent CLI for "Hand to agent" (`claude` by default, or `agent` in `herdr-mods.json` as the Installed mod reads it).
+
+## What you see
+
+A popup at the top of the window, 40px down, 940px wide, up to 85% of the window height, `popover` background, 18px padding, 10px gap, 13px text. Buttons are as in Handoffs: 24px tall, radius 6, 1px `border`, `background` fill, `raised` on hover, an 11.5px label and its key in 10.5px `dim`.
+
+### The list
+
+- **Header:** `Merge requests  (N)` (15px semibold), and the repo path in a small `hover` chip while the repo filter is on.
+- **Filter box:** as in Handoffs (36px, radius 9, `accent` border), placeholder `Filter by project, title, branch or author…`, focused when the popup opens.
+- **Rows:** 44px, at most 9 shown, two lines:
+  - the MR title;
+  - `group/project!12 · source → target · author · review requested · draft · 3h ago` (11px `dim`), parts left out when they don't apply.
+  - On the right, `detailed_merge_status` (11px; `ansi2` when `mergeable`, `dim` otherwise).
+- The selected and hovered rows have the `hover` background; hovering selects.
+- **Empty or broken:** `Loading…`; `No open merge requests where you're a reviewer or the author`; `No merge request matches` (or `… in <repo>`). A failed load shows a box with a 1px `blocked` border: a title (`glab not found`, `GitLab refused the login`, `Can't reach GitLab`, `Not found`, `GitLab said no`, `glab failed`), glab's or GitLab's message as it came, and for the first three, what to do (install glab; `glab auth login` / `GITLAB_TOKEN` / `gitlab_host`; check the network and host).
+- **Footer:** `↑↓ move · Enter open · Ctrl+R only the focused pane's repo · Esc close`.
+
+### A merge request
+
+- **Header:** the title (15px semibold), then `group/project!12 · source → target · author · state` (11.5px `dim`).
+- **Tabs:** `Overview`, `Pipeline <status>`, `Commits <n>`, `Changes <n files>`, `Discussions <n>`. Discussions shows `open/total` in `blocked` while any thread is unresolved. The current tab has the `hover` background; a click switches.
+- **Body:** 470px tall whatever it holds, under a 1px `border` line.
+- **Message line** (12px): `Merging…` while a write runs; then `Merged`, `Approved`, … in `ansi2`, or `<Action> failed: <GitLab's message>` in `blocked`. `Some of it didn't load: …` when one of the reads failed.
+- **Footer:** the keys of the current tab (below).
+
+**Overview:** label/value rows (labels 120px `dim`): Branches, Author, Reviewers, Approvals (who approved, `N more needed`, `you approved`), Merge status (`detailed_merge_status`, `has conflicts`, `draft`, `merge_error`), Pipeline (`status (#id)`). Then the buttons: `Approve`/`Unapprove` (a), `Merge…` (m), `Rebase` (b), `Close…`/`Reopen` (c), `Open in browser` (o), `Hand to agent` (g). Approve, Merge and Rebase are shown only while the MR is open. One check decides both a button and its key: Approve needs the MR open and `user_can_approve` not false (Unapprove only that you approved), Merge needs it open and `user.can_merge` not false, Rebase needs it open, Close/Reopen needs it `opened` or `closed`. A button that fails its check is drawn `dim` and does nothing, and its key does nothing either. Nothing acts while the MR itself failed to load. Under them, the description as plain text (markdown left as written).
+
+- **Merge…** opens a row with an `accent` border: `☑/☐ Squash` (s), `☑/☐ Delete source branch` (d), `☑/☐ When pipeline succeeds` (w), `Merge` (Enter), `Cancel` (Esc). The boxes start from GitLab's values: `squash` or `squash_on_merge`; `force_remove_source_branch`, else `should_remove_source_branch`; and when-pipeline-succeeds if `merge_when_pipeline_succeeds` is already on or the head pipeline is still running (`created`, `waiting_for_resource`, `preparing`, `pending`, `running`, `scheduled`).
+- **Close…** opens a row with a `blocked` border: `Close !12 without merging?`, `Close` (Enter), `Cancel` (Esc).
+- Opening either row records the MR's project id, iid, `sha` and `state` as shown. Enter sends the action for that MR: Merge sends the recorded `sha`; Close sends only `state_event=close` and uses the `sha` just for the comparison below. Nothing is sent, and the row closes with `The merge request changed since you asked: check it and confirm again` on the message line, if since the row opened a refresh changed the `sha` or the state, the MR's last read failed, or the action's check (above) no longer passes. Reopen doesn't ask.
+
+**Pipeline:** `Pipeline #id <status>` (`ansi2` success, `blocked` failed, `working` while active) with an `Open` button, then one 30px row per job in stage order (stage 110px `dim`, name, status, duration). The selected row shows `Log` (Enter) and `Retry` (t) in a 150px slot every row keeps, so the columns don't move. `No pipeline` when the MR has none.
+
+- **Log:** `stage / name · status · last 200 lines` with `Retry` and `Open`, then the job's log in the terminal font (`settings().font_family`, 12px), scrolled to the end.
+
+**Commits:** short SHA (`accent`, terminal font), title, author, age. Enter opens the commit in the browser.
+
+**Changes:** path (`old → new` for a rename), `new`/`deleted`, `+added` (`ansi2`), `-removed` (`ansi1`), and `Diff` (Enter) on the selected row.
+
+- **Diff:** the path, the counts and `Open in browser` (o), then the diff in the terminal font: old and new line numbers (40px each, `dim`), `+` lines `ansi2`, `-` lines `ansi1`, `@@` lines `ansi6`, the rest `foreground`. At most 3000 lines, then `N more lines: open it in the browser`. GitLab sends no text for a diff that's too large, binary or collapsed: the popup says so and offers the browser.
+
+**Discussions:** the threads, 34px rows, at most 5 shown: a mark (`●` `blocked` unresolved, `✓` resolved, `·` not resolvable), the first author, the first line of the first comment, `path:line` for a line comment, and `+N` replies. Below the list:
+
+- the selected thread's place (`path:line`, with `(outdated: on an earlier version of the diff)` or `(not in the current diff)` when no context is shown, or `On the merge request`), and `Reply` (Enter), `Resolve`/`Unresolve` (x, only for a resolvable thread), `New comment` (n);
+- for a line comment found in the current diff, the two lines before and after it in the diff's colours, its own line on the `hover` background;
+- every comment: `Name (username) · 2h ago` (11.5px `dim`) and its text as written; system notes (`changed this line in version 2`) as one `dim` line;
+- while replying, under the thread: a 96px textarea with an `accent` border, `Send` (Ctrl+Enter) and `Cancel` (Esc). `New comment` puts the same box in place of the thread.
+
+## How it behaves
+
+- **Who you are:** `GET user`. The list is two calls, merged by MR id and sorted by `updated_at`, newest first:
+  - `merge_requests?scope=all&state=opened&reviewer_username=<you>&per_page=100`
+  - `merge_requests?scope=created_by_me&state=opened&per_page=100`
+- **Filter:** split on whitespace; a row stays if every word appears, ignoring case, in its reference, title, source branch, author username or name.
+- **Ctrl+R** (Cmd+R on macOS): runs `git -C <focused pane's cwd> remote get-url origin`, takes the project path (`git@host:a/b.git`, `ssh://…/a/b`, `http(s)://host:port/a/b(.git)`) and keeps only MRs whose reference is that path. Again turns it off. Without a repo, a `dim` line says `The focused pane isn't in a git repo with an origin remote`.
+- **Opening an MR** reads, at once: the MR, `/approvals`, `/commits?per_page=100`, `/diffs?per_page=100`, `/discussions?per_page=100`, then `projects/<head_pipeline.project_id>/pipelines/<head_pipeline.id>/jobs?per_page=100` (the MR's `project_id` when the pipeline has none: a pipeline run in a fork belongs to the fork). Each job keeps that project id for its log and retry. Added and removed lines are counted from each file's diff text.
+- **Response shapes:** the lists, commits, diffs, discussions and jobs must be JSON arrays, the user, the MR and its approvals JSON objects. Anything else, an empty body included, is an error (`glab failed` with what came instead). Only a write may succeed with an empty body.
+- **Threads:** a thread with only system notes (`added 1 commit`) is left out. Unresolved threads (any resolvable note not resolved) come first, then by the first comment's time. A line comment's place is `position.new_path` (else `old_path`) and `new_line` (else `old_line`); its context is looked up in the current diffs only when the note's `position.head_sha` is the MR's `diff_refs.head_sha`. The MR and `/diffs` are read in parallel, so a push landing between the two reads can still pair them wrongly; taking the diff from `/versions`, which names its own `head_sha`, would close that gap. A note made on an earlier push is marked outdated and shows no context, since its line numbers belong to that version.
+- **Job log:** `GET projects/<the job's project id>/jobs/:job/trace`, last 200 lines, with the runner's `2026-…Z 00O+` prefixes, ANSI colours, `section_start/section_end` markers and `\r` progress rewrites taken out.
+- **Writes** (one at a time per MR; another press for that MR while one runs is ignored, taken before the write starts). Each shows `<Action>…`, then GitLab's error as it came, or the result and a reload of the MR. The MR stays busy until the reload after a successful write has finished, so a second press can't act on the state from before it. A write is tied to the MR it started on: if you left that MR before the answer came, its message and reload don't reach the screen you're on now. A success then reloads the list right away if you're on it, or when you go back to it. When list loads overlap, only the latest one is shown.
+
+  | Action | Call |
+  |---|---|
+  | Approve / Unapprove | `POST …/merge_requests/:iid/approve` with `sha` = the MR's `sha` as shown (GitLab refuses if newer commits came in) / `unapprove` |
+  | Merge | `PUT …/merge` with `squash`, `should_remove_source_branch`, `auto_merge` and `merge_when_pipeline_succeeds` (both, see below), and `sha` = the MR's `sha` |
+  | Rebase | `PUT …/rebase` (GitLab answers at once and rebases in the background: `r` to see the result) |
+  | Close / Reopen | `PUT …/merge_requests/:iid` with `state_event=close` / `reopen` |
+  | Retry a job | `POST projects/<the job's project id>/jobs/:job/retry` |
+  | Reply | `POST …/discussions/:discussion/notes` with `body` |
+  | Resolve / Unresolve | `PUT …/discussions/:discussion` with `resolved=true/false` |
+  | New comment | `POST …/notes` with `body` |
+
+  Strings go to glab as `-f key=value` (sent as written, a leading `@` included); booleans as `-F key=true`.
+- **Drafts:** each reply box keeps its text per MR and thread until it's sent. Esc, switching tabs or threads, or a failed send leave the text in place; it's there when you press Reply again. Only a send GitLab accepted clears it, and only if the box still holds exactly the text that was sent: words typed while the send was on its way stay. Drafts last as long as the popup.
+- **Hand to agent** (g): closes the popup and runs `terminal.open {argv: [...agent, "GitLab MR <ref> (<url>) 을 맡아 주세요. 미해결 리뷰 thread 와 pipeline 상태부터 확인해 주세요."], folder, place: "tab", name: "mr !12"}`. The folder is the project's last path part looked up as in Handoffs: a `projects.json` root of that name, or a folder of that name directly under a root; else home.
+- **Keys** in an MR (none while a reply box has the keyboard, except Ctrl+Enter and Esc):
+  - Tab / Shift+Tab: next / previous tab. r: reload. o: open the MR in the browser (in a diff: that file).
+  - ↑↓: move in Pipeline, Commits, Changes and Discussions.
+  - Overview: a, m, b, c, g as above. In the merge row: s, d, w toggle, Enter merges. In the close row: Enter closes.
+  - Pipeline: Enter log, t retry (in the log: that job). Commits: Enter open. Changes: Enter diff. Discussions: Enter reply, x resolve or unresolve, n new comment.
+  - Esc steps back: out of a reply box (keeping the text), a confirm row, a log or diff, the MR, then closes the popup.
+- **Opening:** no key is bound. `ctrl-shift-g` is free in Herdr's default keys and in `keymap/`: add `{ "global": { "ctrl-shift-g": "mod.open:gitlab-mr" } }` to your `keys.json`, or use `mod.open {"name":"gitlab-mr"}`.
+
+## Built from
+
+- **`mod.json`:** `place: "none"`, title `Merge requests`, overlay `{ "kind": "popup", "at": "top", "offset": 40, "width": 940, "height": 0.85 }`.
+- **`main.js`:** the view. **`logic.js`:** plain functions with no Herdr imports (list merging and filtering, remote parsing, thread order, diff rows and counts, line-comment context, log cleaning, stage order, error kinds). `gitlab-mr/logic.test.mjs` next to `RECIPE.md` checks them, partly with response shapes taken from GitLab 19.5: `node gitlab-mr/logic.test.mjs`.
+- **Errors:** `exec` rejecting with `No such file or directory (os error 2)` means glab isn't installed. Any other rejection is shown as it came, as `glab failed` (a reply longer than the system's argument limit fails this way, with `Argument list too long (os error 7)`, and keeps its text). Otherwise, from glab's stderr and the response body: `401`/`unauthorized` is the login, `dial tcp`/`connection refused`/`no such host`/timeouts the network, `404` not found, a body with `message` or `error` (string, list, or field map, joined) GitLab's own answer.
+- **The web diff of one file:** `<MR web_url>/diffs#<SHA-1 of the file's new path>`, the anchor GitLab gives each file (`createHash` from `crypto`).
+- **`herdr`:** `exec`, `home()`, `appHome()`, `readTextFile`, `focused()`, `settings()`, `theme()`, `props().overlay`, `closeOverlay`, `run("terminal.open")`, `checking()`. `cx.open_url` for the browser.
+- **`gpui-base`:** `InputState`/`Input` for the filter, `TextareaState`/`Textarea` for replies, `ScrollHandle` for the scroll areas.
+- **What it reaches:** GitLab, through glab only. It reads `herdr-mods.json` and `projects.json`, runs `git remote get-url` for Ctrl+R, and writes nothing locally.
+
+## Watch out
+
+- Give every list a definite height (rows × row height) and the body a fixed one: popups size to their content and an unsized list collapses to 0.
+- Key events from the filter and the reply box bubble up to the popup's own handler. Letter keys act only when no reply box is open, and the list screen has no letter keys at all.
+- Focus the filter in `init` and again 600ms later: opening the overlay can take focus back from the first call. Opening an MR moves focus to the popup's own handle; going back returns it to the filter.
+- A `TextareaState` can't be made while drawing: the reply box's state is made when Reply or New comment is pressed.
+- The textarea's `submit` event is taken only with `secondary` set; Ctrl+Enter also sends from the key handler. Both can arrive for one press. The write takes the MR's busy slot before it starts, so the second is dropped.
+- `merge_when_pipeline_succeeds` was renamed `auto_merge` in GitLab 17.11. Both are sent so the call works on either side of that, counting on GitLab's API ignoring a parameter it doesn't declare. Not yet run against a real merge.
+- Pages: 100 MRs per list, 100 files, 100 threads, 100 commits, 100 jobs. `glab api --paginate` prints each page's array back to back (`][`), not one array, so following pages needs its own parsing.
+- Diff text from `/diffs` has no `---`/`+++` header: every `+` or `-` line is a change.
+- Leading spaces in diff and log lines are kept by GPUI's text layout; an empty line is drawn as one space so it keeps its height.
+- The prompt for the agent is Korean, as in Handoffs.
+- Tested on Linux only. The calls and the drawing are the same on macOS and Windows; nothing there was run.
+
+## Done when
+
+- `herdr-app check mods/gitlab-mr` passes, and `node gitlab-mr/logic.test.mjs` prints `ok`.
+- With glab logged in where Herdr can see it, the bound key opens the list with your review requests and your own open MRs, newest first. Typing narrows it; Ctrl+R in a repo's pane keeps that repo's.
+- Without glab, or with no login, or with the host unreachable, the list shows the matching box and what to do.
+- Enter on an MR shows the Overview; Tab goes through Pipeline (Enter shows a job's last lines), Commits, Changes (Enter shows a coloured diff) and Discussions (unresolved first, line comments with their diff lines).
+- A reply that GitLab refuses shows its message, and the text is still in the box.
+- Merge and Close each need a second Enter; their errors read as GitLab wrote them.

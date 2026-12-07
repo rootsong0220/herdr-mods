@@ -1,0 +1,135 @@
+// Plain functions over GitLab API responses, with no Herdr imports, so gitlab-mr/logic.test.mjs runs them under node.
+
+// Both lists in one, newest change first. Each MR keeps which list(s) it came from in `why`.
+export function mergeLists(review, mine) {
+  const byId = new Map();
+  for (const [why, list] of [["review", review], ["mine", mine]]) {
+    for (const mr of list ?? []) {
+      const seen = byId.get(mr.id);
+      if (seen) seen.why.push(why);
+      else byId.set(mr.id, { ...mr, why: [why] });
+    }
+  }
+  return [...byId.values()].sort((a, b) => (b.updated_at ?? "").localeCompare(a.updated_at ?? ""));
+}
+
+// A row stays if every word appears, ignoring case, in its reference, title, branch or author.
+export function filterMrs(mrs, text, repo) {
+  const words = text.toLowerCase().split(/\s+/).filter(Boolean);
+  return mrs.filter((mr) => (!repo || refPath(mr).toLowerCase() === repo.toLowerCase())
+    && words.every((w) => `${mr.references?.full} ${mr.title} ${mr.source_branch} ${mr.author?.username} ${mr.author?.name}`.toLowerCase().includes(w)));
+}
+
+// "group/sub/project" from "group/sub/project!12".
+export const refPath = (mr) => (mr.references?.full ?? "").replace(/!\d+$/, "");
+
+// The project path of a git remote: git@host:a/b.git, ssh://git@host:22/a/b.git, http(s)://host:8181/a/b(.git).
+export function remotePath(url) {
+  const s = url.trim().replace(/\/+$/, "").replace(/\.git$/, "");
+  const m = s.match(/^[a-z+]+:\/\/[^/]+\/(.+)$/i) ?? s.match(/^[^/:]+@[^/:]+:(.+)$/);
+  return m ? m[1] : null;
+}
+
+// Threads people wrote (system-only threads such as "added 1 commit" dropped), unresolved first, then by time.
+export function sortThreads(discussions) {
+  return (discussions ?? [])
+    .map((d) => ({ ...d, notes: d.notes ?? [] }))
+    .filter((d) => d.notes.some((n) => !n.system))
+    .map((d) => ({ ...d, open: d.notes.some((n) => n.resolvable && !n.resolved) }))
+    .sort((a, b) => Number(b.open) - Number(a.open) || (a.notes[0].created_at ?? "").localeCompare(b.notes[0].created_at ?? ""));
+}
+
+// A diff file's text as rows: kind "+", "-", " ", "@@" or "\\" (no newline at end of file), with old/new line numbers.
+export function diffRows(diff) {
+  const rows = [];
+  let o = 0, n = 0;
+  for (const text of (diff ?? "").replace(/\n$/, "").split("\n")) {
+    if (text.startsWith("@@")) {
+      const m = text.match(/^@@ -(\d+)(?:,\d+)? \+(\d+)/);
+      if (m) { o = Number(m[1]); n = Number(m[2]); }
+      rows.push({ kind: "@@", text, old: null, new: null });
+    } else if (text.startsWith("+")) rows.push({ kind: "+", text, old: null, new: n++ });
+    else if (text.startsWith("-")) rows.push({ kind: "-", text, old: o++, new: null });
+    else if (text.startsWith("\\")) rows.push({ kind: "\\", text, old: null, new: null });
+    else rows.push({ kind: " ", text, old: o++, new: n++ });
+  }
+  return rows;
+}
+
+// Lines added and removed in a diff file's text.
+export function countLines(diff) {
+  let add = 0, del = 0;
+  for (const r of diffRows(diff)) { if (r.kind === "+") add++; else if (r.kind === "-") del++; }
+  return { add, del };
+}
+
+// A line comment made on another version of the diff than headSha (the MR's diff_refs.head_sha): its line numbers don't apply to the current diff.
+export const outdated = (position, headSha) => Boolean(position) && (!position.head_sha || position.head_sha !== headSha);
+
+// The rows around a line comment's position in the current diff, `around` on each side; null when the comment is outdated or its line isn't there.
+export function contextOf(diffs, position, headSha, around = 2) {
+  if (!position || outdated(position, headSha)) return null;
+  const file = (diffs ?? []).find((f) => f.new_path === position.new_path || (position.old_path && f.old_path === position.old_path));
+  if (!file) return null;
+  const rows = diffRows(file.diff);
+  const at = rows.findIndex((r) => (position.new_line != null ? r.new === position.new_line : r.old === position.old_line && r.old != null));
+  if (at < 0) return null;
+  const from = Math.max(0, at - around);
+  return rows.slice(from, at + around + 1).map((r, i) => ({ ...r, here: from + i === at }));
+}
+
+// A job log as plain lines, last `n`: runner timestamps, ANSI colors, section markers and \r rewrites taken out.
+export function logTail(trace, n = 200) {
+  const lines = (trace ?? "").replace(/\r\n/g, "\n").split("\n").map((line) => line
+    .replace(/^\d{4}-\d\d-\d\dT[\d:.]+Z [0-9a-f]{2}[OE]\+? ?/, "")
+    .replace(/section_(?:start|end):\d+:[^\s\x1b]*/g, "")
+    .replace(/\x1b\[[0-9;]*[A-Za-z]/g, "")
+    .split("\r").filter(Boolean).pop() ?? "");
+  while (lines.length && !lines.at(-1).trim()) lines.pop();
+  return lines.slice(-n);
+}
+
+// Jobs grouped by stage, stages in pipeline order (the API lists jobs newest first, so the first stage is the last seen).
+export function stagesOf(jobs) {
+  const order = [];
+  const by = new Map();
+  for (const j of [...(jobs ?? [])].sort((a, b) => a.id - b.id)) {
+    if (!by.has(j.stage)) { by.set(j.stage, []); order.push(j.stage); }
+    by.get(j.stage).push(j);
+  }
+  return order.map((stage) => ({ stage, jobs: by.get(stage) }));
+}
+
+// What went wrong with a glab call, as one of: missing, auth, network, notfound, gitlab (an API error with its message), other.
+// `rejected` is the error exec threw when glab couldn't start: only "no such file" (os error 2) means it isn't installed.
+export function classify(result, rejected) {
+  if (!result) {
+    const why = rejected?.message ?? String(rejected ?? "");
+    return !rejected || /os error 2\b|no such file or directory|not found on the host PATH/i.test(why)
+      ? { kind: "missing", message: "glab is not installed or not on PATH" }
+      : { kind: "other", message: why };
+  }
+  const api = apiMessage(result.stdout);
+  const err = (result.stderr ?? "").trim();
+  if (/\b401\b|unauthorized|not authenticated|no token|authentication/i.test(err + " " + (api ?? ""))) return { kind: "auth", message: api ?? err };
+  if (/dial tcp|connection refused|no such host|i\/o timeout|deadline exceeded|network is unreachable|timeout/i.test(err) && !api) return { kind: "network", message: err };
+  if (/\b404\b/.test(err)) return { kind: "notfound", message: api ?? err };
+  if (api) return { kind: "gitlab", message: api };
+  return { kind: "other", message: err || `glab exited with ${result.code}` };
+}
+
+// GitLab's error text from a response body: {"message": ...} or {"error": ...}, a string, a list, or a field map.
+export function apiMessage(stdout) {
+  let body;
+  try { body = JSON.parse(stdout); } catch { return null; }
+  const m = body?.message ?? body?.error;
+  if (m == null) return null;
+  if (typeof m === "string") return m;
+  if (Array.isArray(m)) return m.join("; ");
+  return Object.entries(m).map(([k, v]) => `${k} ${Array.isArray(v) ? v.join(", ") : v}`).join("; ");
+}
+
+export function ago(iso, now) {
+  const m = Math.floor((now - Date.parse(iso)) / 60000);
+  return Number.isNaN(m) ? "" : m < 1 ? "just now" : m < 60 ? `${m}m ago` : m < 1440 ? `${Math.floor(m / 60)}h ago` : `${Math.floor(m / 1440)}d ago`;
+}

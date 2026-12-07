@@ -1,0 +1,68 @@
+// node gitlab-mr/logic.test.mjs
+import assert from "node:assert/strict";
+import { mergeLists, filterMrs, remotePath, sortThreads, diffRows, countLines, contextOf, outdated, logTail, stagesOf, classify, apiMessage } from "./mods/gitlab-mr/logic.js";
+
+const mr = (id, updated, full, extra = {}) => ({ id, updated_at: updated, references: { full }, title: `t${id}`, source_branch: "b", author: { username: "u" }, ...extra });
+const both = mergeLists([mr(1, "2026-01-01", "g/a!1"), mr(2, "2026-01-03", "g/b!2")], [mr(2, "2026-01-03", "g/b!2"), mr(3, "2026-01-02", "g/a!3")]);
+assert.deepEqual(both.map((m) => [m.id, m.why.join()]), [[2, "review,mine"], [3, "mine"], [1, "review"]], "deduped, newest first");
+assert.deepEqual(filterMrs(both, "T3", null).map((m) => m.id), [3]);
+assert.deepEqual(filterMrs(both, "", "G/A").map((m) => m.id), [3, 1], "repo filter is exact on the path, ignoring case");
+assert.deepEqual(filterMrs([mr(4, "", "g/ab!4")], "", "g/a"), [], "g/a doesn't match g/ab");
+
+assert.equal(remotePath("git@host:grp/sub/proj.git"), "grp/sub/proj");
+assert.equal(remotePath("http://host:8181/grp/proj.git"), "grp/proj");
+assert.equal(remotePath("ssh://git@host:22/grp/proj"), "grp/proj");
+assert.equal(remotePath("/local/path"), null);
+
+const note = (o) => ({ created_at: "2026-01-01", system: false, ...o });
+const threads = sortThreads([
+  { id: "sys", notes: [note({ system: true })] },
+  { id: "done", notes: [note({ resolvable: true, resolved: true, created_at: "2026-01-01" })] },
+  { id: "plain", notes: [note({ resolvable: false, created_at: "2026-01-02" })] },
+  { id: "open", notes: [note({ resolvable: true, resolved: false, created_at: "2026-01-03" })] },
+]);
+assert.deepEqual(threads.map((t) => [t.id, t.open]), [["open", true], ["done", false], ["plain", false]], "system threads dropped, unresolved first");
+
+const diff = "@@ -10,4 +10,5 @@ fun x()\n a\n-b\n+B\n+C\n c\n d\n\\ No newline at end of file\n";
+const rows = diffRows(diff);
+assert.deepEqual(rows.map((r) => [r.kind, r.old, r.new]), [["@@", null, null], [" ", 10, 10], ["-", 11, null], ["+", null, 11], ["+", null, 12], [" ", 12, 13], [" ", 13, 14], ["\\", null, null]]);
+assert.deepEqual(countLines(diff), { add: 2, del: 1 });
+
+const diffs = [{ old_path: "x.kt", new_path: "x.kt", diff }];
+const H = "head1";
+const ctx = contextOf(diffs, { head_sha: H, new_path: "x.kt", new_line: 12, old_line: null }, H);
+assert.deepEqual(ctx.map((r) => [r.text, r.here]), [["-b", false], ["+B", false], ["+C", true], [" c", false], [" d", false]]);
+assert.deepEqual(contextOf(diffs, { head_sha: H, old_path: "x.kt", new_path: "x.kt", new_line: null, old_line: 11 }, H).find((r) => r.here).text, "-b", "a comment on a removed line");
+assert.equal(contextOf(diffs, { head_sha: H, new_path: "x.kt", new_line: 99 }, H), null, "line not in the diff");
+assert.equal(contextOf(diffs, { head_sha: H, new_path: "y.kt", new_line: 1 }, H), null);
+// A comment on an older push: line 12 exists in the current diff but is another line now.
+assert.equal(contextOf(diffs, { head_sha: "old", new_path: "x.kt", new_line: 12 }, H), null, "outdated: another version's line isn't looked up");
+assert.equal(contextOf(diffs, { new_path: "x.kt", new_line: 12 }, H), null, "no head_sha: can't tell the version");
+assert.equal(outdated({ head_sha: "old" }, H), true);
+assert.equal(outdated({ head_sha: H }, H), false);
+assert.equal(outdated(null, H), false, "a comment on the MR itself");
+
+// The shape GitLab 19 runners write: timestamp, stream, section markers, ANSI.
+const trace = "2026-11-25T03:25:53.103570Z 00O section_end:1795577153:upload_artifacts_on_success\x1b[0K\n" +
+  "2026-11-25T03:25:53.104149Z 00O+\x1b[0K\x1b[36;1mCleaning up\x1b[0;m\x1b[0;m\n" +
+  "2026-11-25T03:25:53.104150Z 01E progress 10%\rprogress 100%\n" +
+  "2026-11-25T03:25:53.933428Z 00O \x1b[32;1mJob succeeded\x1b[0;m\n\n";
+assert.deepEqual(logTail(trace), ["", "Cleaning up", "progress 100%", "Job succeeded"]);
+assert.deepEqual(logTail(trace, 2), ["progress 100%", "Job succeeded"]);
+assert.deepEqual(logTail("plain\nlog"), ["plain", "log"], "logs without timestamps");
+
+assert.deepEqual(stagesOf([{ id: 3, stage: "test" }, { id: 2, stage: "test" }, { id: 1, stage: "lint" }]).map((s) => [s.stage, s.jobs.map((j) => j.id)]), [["lint", [1]], ["test", [2, 3]]]);
+
+assert.equal(classify(null).kind, "missing");
+// exec's rejections as Herdr 0.1.20 words them.
+assert.equal(classify(null, new Error("`herdr.exec`: cannot run glab: No such file or directory (os error 2)")).kind, "missing");
+assert.deepEqual(classify(null, new Error("`herdr.exec`: cannot run glab: Argument list too long (os error 7)")),
+  { kind: "other", message: "`herdr.exec`: cannot run glab: Argument list too long (os error 7)" }, "too long a reply isn't 'glab missing'");
+assert.equal(classify({ code: 1, stdout: '{"message":"401 Unauthorized"}', stderr: "glab: 401 Unauthorized (HTTP 401)" }).kind, "auth");
+assert.equal(classify({ code: 1, stdout: "", stderr: 'Get "http://h/api/v4/user": dial tcp 10.0.0.1:80: connect: connection refused' }).kind, "network");
+assert.deepEqual(classify({ code: 1, stdout: '{"message":"405 Method Not Allowed"}', stderr: "glab: 405 Method Not Allowed (HTTP 405)" }), { kind: "gitlab", message: "405 Method Not Allowed" });
+assert.equal(classify({ code: 1, stdout: '{"message":"404 Not found"}', stderr: "glab: 404 Not Found (HTTP 404)" }).kind, "notfound");
+assert.equal(apiMessage('{"message":{"base":["Branch cannot be merged"]}}'), "base Branch cannot be merged");
+assert.equal(apiMessage('{"message":["a","b"]}'), "a; b");
+assert.equal(apiMessage("not json"), null);
+console.log("ok");

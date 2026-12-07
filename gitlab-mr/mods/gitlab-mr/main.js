@@ -1,0 +1,742 @@
+// GitLab merge requests in a popup: the open ones you review and the ones you opened, from every repo.
+// Enter opens one: Overview with approve, merge, rebase and close; the pipeline's jobs with their logs and
+// retry; commits; changed files with their diffs; and the discussion threads, which you can answer and
+// resolve. Every call is `glab api`, so glab holds the login and the host.
+
+import { View, div } from "gpui-kit";
+import { v_flex, h_flex, InputState, Input, TextareaState, Textarea, ScrollHandle } from "gpui-base";
+import { appHome, checking, closeOverlay, exec, focused, home, props, readTextFile, run, settings, theme } from "herdr";
+import { exists } from "fs/promises";
+import { createHash } from "crypto";
+import { mergeLists, filterMrs, refPath, remotePath, sortThreads, diffRows, countLines, contextOf, outdated, logTail, stagesOf, classify, ago } from "./logic.js";
+
+const TABS = ["Overview", "Pipeline", "Commits", "Changes", "Discussions"];
+const ROW = 44;
+const LIST_ROWS = 9;
+const BODY = 470;
+const THREAD_ROWS = 5;
+const TRACE_LINES = 200;
+const DIFF_ROWS = 3000;
+const TIMEOUT_MS = 30000;
+const DEFAULT_AGENT = ["claude"];
+const ACTIVE = new Set(["created", "waiting_for_resource", "preparing", "pending", "running", "scheduled"]);
+
+const json = (text) => { try { return JSON.parse(text); } catch { return null; } };
+const read = (path) => readTextFile(path).catch(() => null);
+const enc = encodeURIComponent;
+const firstLine = (s) => (s ?? "").split("\n").find((l) => l.trim())?.trim() ?? "";
+
+// One `glab api` call. Strings go as -f (sent verbatim, a leading @ included), booleans as -F (typed).
+// A read names the shape it needs (`want`: "array" or "object"); anything else, an empty body included, is an error.
+// Only a write may succeed with an empty body.
+async function glab(host, endpoint, { method, fields, raw, want } = {}) {
+  const args = ["api"];
+  if (host) args.push("--hostname", host);
+  if (method) args.push("-X", method);
+  for (const [k, v] of Object.entries(fields ?? {})) args.push(typeof v === "string" ? "-f" : "-F", `${k}=${v}`);
+  args.push(endpoint);
+  let rejected = null;
+  const r = await exec("glab", args, { timeout: TIMEOUT_MS }).catch((e) => { rejected = e; return null; });
+  if (!r || r.code !== 0) return { error: classify(r, rejected) };
+  if (raw) return { data: r.stdout };
+  if (!r.stdout.trim()) return method ? { data: {} } : { error: { kind: "other", message: "GitLab sent an empty response" } };
+  const data = json(r.stdout);
+  if (data === null) return { error: { kind: "other", message: "GitLab sent a response that isn't JSON" } };
+  const ok = want === "array" ? Array.isArray(data) : want === "object" ? data !== null && typeof data === "object" && !Array.isArray(data) : true;
+  return ok ? { data } : { error: { kind: "other", message: `GitLab sent ${Array.isArray(data) ? "a list" : typeof data} where ${want === "array" ? "a list" : "an object"} was expected` } };
+}
+
+const PROBLEM = {
+  missing: "glab not found",
+  auth: "GitLab refused the login",
+  network: "Can't reach GitLab",
+  notfound: "Not found",
+  gitlab: "GitLab said no",
+  other: "glab failed",
+};
+
+function hint(kind, host) {
+  if (kind === "missing") return "Install the GitLab CLI (glab) and make sure it's on the PATH Herdr was started with.";
+  if (kind === "auth") return `Run glab auth login for ${host || "glab's default host"}, or start Herdr where GITLAB_TOKEN is set. ` +
+    "If your GitLab isn't glab's default host, set gitlab_host in <Herdr home>/herdr-mods.json.";
+  if (kind === "network") return `Check the network and the host (${host || "glab's default host"}).`;
+  return "";
+}
+
+// A folder for the agent: one named like the project directly under a projects.json root, else home.
+async function folderFor(name, roots, homeDir) {
+  const own = roots.find((root) => root.split("/").filter(Boolean).pop() === name);
+  if (own) return own;
+  for (const root of roots) if (await exists(`${root}/${name}`).catch(() => false)) return `${root}/${name}`;
+  return homeDir;
+}
+
+export default class GitlabMr extends View {
+  init(_props, cx) {
+    this.home = home();
+    this.cfg = { host: null, agent: DEFAULT_AGENT, roots: [] };
+    this.list = null;
+    this.listError = null;
+    this.listSeq = 0;
+    this.detailSeq = 0;
+    this.filter = "";
+    this.at = 0;
+    this.repo = null;
+    this.repoNote = null;
+    this.mr = null;
+    this.drafts = new Map();
+    // MR id → the label of the write running for it: one write per MR, and a reply that lands after you left doesn't touch another MR's screen.
+    this.busy = new Map();
+    this.scroll = ScrollHandle.new();
+    this.bodyScroll = ScrollHandle.new();
+    this.threadScroll = ScrollHandle.new();
+    this.input = InputState.new({ placeholder: "Filter by project, title, branch or author…" });
+    this.input.on("change", (_e, cx) => { this.filter = this.input.value(); this.at = 0; this.scroll.scroll_to_item(0); cx.notify(); });
+    this.input.on("submit", (_e, cx) => this.openMr(this.rows()[this.at], cx));
+    this.input.focus();
+    this.handle = cx.focus_handle();
+    if (checking()) return;
+    // Opening the popup can take focus back from the first call.
+    cx.timer.after(600, () => { if (!this.mr) this.input.focus(); });
+    cx.spawn(async (cx) => { await this.loadConfig(); await this.loadList(cx); });
+  }
+
+  async loadConfig() {
+    const cfg = json(await read(`${appHome()}/herdr-mods.json`)) ?? {};
+    const roots = json(await read(`${appHome()}/projects.json`))?.roots;
+    this.cfg = {
+      host: typeof cfg.gitlab_host === "string" && cfg.gitlab_host ? cfg.gitlab_host : null,
+      agent: Array.isArray(cfg.agent) && cfg.agent.length && cfg.agent.every((a) => typeof a === "string") ? cfg.agent : DEFAULT_AGENT,
+      roots: (Array.isArray(roots) ? roots : []).filter((r) => typeof r === "string").map((r) => (r === "~" ? this.home : r.startsWith("~/") ? `${this.home}/${r.slice(2)}` : r)),
+    };
+  }
+
+  api(endpoint, opts) { return glab(this.cfg.host, endpoint, opts); }
+
+  // Only the latest of overlapping loads lands: an older one could bring back an MR a later write closed.
+  async loadList(cx) {
+    const seq = ++this.listSeq;
+    this.listError = null;
+    const me = await this.api("user", { want: "object" });
+    if (seq !== this.listSeq) return;
+    if (me.error) { this.listError = me.error; this.list = []; return cx.notify(); }
+    this.me = me.data;
+    const [review, mine] = await Promise.all([
+      this.api(`merge_requests?scope=all&state=opened&reviewer_username=${enc(this.me.username)}&per_page=100`, { want: "array" }),
+      this.api("merge_requests?scope=created_by_me&state=opened&per_page=100", { want: "array" }),
+    ]);
+    if (seq !== this.listSeq) return;
+    this.listError = review.error ?? mine.error ?? null;
+    this.list = mergeLists(review.data, mine.data);
+    cx.notify();
+  }
+
+  rows() { return filterMrs(this.list ?? [], this.filter, this.repo); }
+
+  // The focused pane's repo, from its origin remote; on again turns it off.
+  async toggleRepo(cx) {
+    if (this.repo) { this.repo = null; this.repoNote = null; return cx.notify(); }
+    const cwd = focused()?.cwd;
+    const r = cwd ? await exec("git", ["-C", cwd, "remote", "get-url", "origin"], { timeout: 5000 }).catch(() => null) : null;
+    const path = r?.code === 0 ? remotePath(r.stdout) : null;
+    this.repo = path;
+    this.repoNote = path ? null : "The focused pane isn't in a git repo with an origin remote";
+    this.at = 0;
+    cx.notify();
+  }
+
+  // ---- detail ----
+
+  base(mr = this.mr) { return `projects/${mr.project_id}/merge_requests/${mr.iid}`; }
+
+  openMr(mr, cx) {
+    if (!mr) return;
+    this.mr = mr;
+    this.d = null;
+    this.tab = 0;
+    this.cur = [0, 0, 0, 0, 0];
+    this.sub = null;
+    this.confirm = null;
+    this.msg = null;
+    this.editing = null;
+    this.handle.focus();
+    cx.notify();
+    cx.spawn(async (cx) => this.loadDetail(cx));
+  }
+
+  async loadDetail(cx) {
+    const mr = this.mr;
+    if (!mr) return;
+    // Only the latest read lands: an older one finishing last would undo what a write just showed (Approve twice).
+    const seq = ++this.detailSeq;
+    const b = this.base(mr);
+    const [full, approvals, commits, diffs, discussions] = await Promise.all([
+      this.api(b, { want: "object" }), this.api(`${b}/approvals`, { want: "object" }), this.api(`${b}/commits?per_page=100`, { want: "array" }),
+      // shortcut: one page of 100 files and 100 threads; follow the Link header (glab --paginate prints arrays back to back) if MRs get bigger.
+      this.api(`${b}/diffs?per_page=100`, { want: "array" }), this.api(`${b}/discussions?per_page=100`, { want: "array" }),
+    ]);
+    const pipe = full.data?.head_pipeline;
+    // A pipeline run in a fork belongs to the fork's project, and so do its jobs.
+    const pipeProject = pipe?.project_id ?? mr.project_id;
+    const jobs = pipe ? await this.api(`projects/${pipeProject}/pipelines/${pipe.id}/jobs?per_page=100`, { want: "array" }) : { data: [] };
+    if (this.mr !== mr || seq !== this.detailSeq) return;
+    const files = (diffs.data ?? []).map((f) => ({ ...f, ...countLines(f.diff) }));
+    this.d = {
+      mr: full.data ?? mr, loaded: Boolean(full.data), approvals: approvals.data, commits: commits.data ?? [], files, pipe,
+      jobs: stagesOf(jobs.data).flatMap((s) => s.jobs).map((j) => ({ ...j, projectId: pipeProject })), threads: sortThreads(discussions.data),
+      error: full.error ?? approvals.error ?? commits.error ?? diffs.error ?? discussions.error ?? jobs.error ?? null,
+    };
+    if (!this.confirm) this.mergeOpts = this.defaultMerge();
+    cx.notify();
+  }
+
+  // GitLab's own settings: squash and source-branch removal as the MR has them, auto-merge if it's already on or a pipeline is still running.
+  defaultMerge() {
+    const m = this.d.mr;
+    return {
+      squash: Boolean(m.squash || m.squash_on_merge),
+      remove: Boolean(m.force_remove_source_branch ?? m.should_remove_source_branch),
+      auto: Boolean(m.merge_when_pipeline_succeeds || ACTIVE.has(this.d.pipe?.status)),
+    };
+  }
+
+  back(cx) {
+    if (this.editing) { this.editing = null; this.handle.focus(); }
+    else if (this.confirm) this.confirm = null;
+    else if (this.sub) this.sub = null;
+    else if (this.mr) {
+      this.mr = null;
+      this.input.focus();
+      if (this.dirty) { this.dirty = false; cx.spawn(async (cx) => this.loadList(cx)); }
+    } else return closeOverlay(props().overlay);
+    cx.notify();
+  }
+
+  // A write for the open MR: shows `busy`, then GitLab's error as it came, or `done` and a reload. `after(ok, here)` runs when the write ends.
+  // The MR is held from the start: if you left it meanwhile, its screen isn't touched; a success still reloads the list.
+  // Taken synchronously, so a second press before the write starts is refused.
+  act(cx, label, endpoint, opts, done, after) {
+    const mr = this.mr;
+    if (!mr || this.busy.has(mr.id)) return;
+    this.busy.set(mr.id, label);
+    this.msg = null;
+    cx.notify();
+    cx.spawn(async (cx) => {
+      const r = await this.api(endpoint, opts);
+      const here = this.mr?.id === mr.id;
+      if (!r.error) this.dirty = true;
+      if (here) this.msg = r.error ? { bad: true, text: `${label} failed: ${r.error.message}` } : { bad: false, text: done };
+      after?.(!r.error, here);
+      // The MR stays busy until the reload shows the write's result: a second press before it would act on the old state (Approve twice).
+      if (here && !r.error) {
+        try { await this.loadDetail(cx); } finally { this.busy.delete(mr.id); }
+        return cx.notify();
+      }
+      this.busy.delete(mr.id);
+      if (!this.mr && this.dirty) { this.dirty = false; return this.loadList(cx); }
+      cx.notify();
+    });
+  }
+
+  // Whether an action can be taken on the MR as shown, for its button and its key alike.
+  can(action) {
+    const m = this.d?.loaded ? this.d.mr : null;
+    if (!m) return false;
+    const a = this.d.approvals ?? {};
+    const opened = m.state === "opened";
+    if (action === "approve") return opened && (a.user_has_approved || a.user_can_approve !== false);
+    if (action === "merge") return opened && m.user?.can_merge !== false;
+    if (action === "rebase") return opened;
+    if (action === "state") return opened || m.state === "closed";
+    return false;
+  }
+
+  // Merge and close ask first. What they'll act on is fixed here, as shown: a refresh before Enter that changes it asks again.
+  ask(cx, kind) {
+    const m = this.d.mr;
+    if (this.busy.has(this.mr.id)) return;
+    if (kind === "merge") this.mergeOpts = this.defaultMerge();
+    this.confirm = { kind, project_id: m.project_id, iid: m.iid, sha: m.sha, state: m.state };
+    cx.notify();
+  }
+
+  // The confirmed action, or null (and the row closed with a note) when the MR changed since the row opened,
+  // its last read failed, or the action is no longer allowed.
+  confirmed(cx) {
+    // A write still running on this MR: keep the row so Enter can be pressed again once it's done.
+    if (this.busy.has(this.mr?.id)) return null;
+    const c = this.confirm;
+    const m = this.d?.loaded ? this.d.mr : null;
+    this.confirm = null;
+    if (c && m && m.project_id === c.project_id && m.iid === c.iid && m.sha === c.sha && m.state === c.state
+      && this.can(c.kind === "merge" ? "merge" : "state")) return c;
+    this.msg = { bad: true, text: "The merge request changed since you asked: check it and confirm again" };
+    cx.notify();
+    return null;
+  }
+
+  approve(cx) {
+    if (!this.can("approve")) return;
+    const yes = !this.d.approvals?.user_has_approved;
+    // sha: GitLab refuses the approval if commits came in after the ones on screen.
+    this.act(cx, yes ? "Approve" : "Unapprove", `${this.base()}/${yes ? "approve" : "unapprove"}`, { method: "POST", fields: yes ? { sha: this.d.mr.sha } : {} }, yes ? "Approved" : "Approval taken back");
+  }
+
+  merge(cx) {
+    const c = this.confirmed(cx);
+    if (!c) return;
+    const o = this.mergeOpts;
+    // auto_merge is the name since GitLab 17.11; merge_when_pipeline_succeeds is the older one, still read. sha refuses the merge if new commits came in.
+    this.act(cx, "Merge", `${this.base(c)}/merge`, {
+      method: "PUT",
+      fields: { squash: o.squash, should_remove_source_branch: o.remove, auto_merge: o.auto, merge_when_pipeline_succeeds: o.auto, sha: c.sha },
+    }, o.auto ? "Set to merge when the pipeline succeeds" : "Merged");
+  }
+
+  rebase(cx) { if (this.can("rebase")) this.act(cx, "Rebase", `${this.base()}/rebase`, { method: "PUT" }, "Rebase started; refresh with r in a moment"); }
+
+  close(cx) {
+    const c = this.confirmed(cx);
+    if (c) this.act(cx, "Close", this.base(c), { method: "PUT", fields: { state_event: "close" } }, "Closed");
+  }
+
+  // Close asks first; reopen doesn't.
+  toggleState(cx) {
+    if (!this.can("state")) return;
+    if (this.d.mr.state === "opened") return this.ask(cx, "close");
+    this.act(cx, "Reopen", this.base(), { method: "PUT", fields: { state_event: "reopen" } }, "Reopened");
+  }
+
+  retry(cx, job) {
+    if (job) this.act(cx, `Retry ${job.name}`, `projects/${job.projectId}/jobs/${job.id}/retry`, { method: "POST" }, `${job.name} started again`);
+  }
+
+  showLog(cx, job) {
+    if (!job) return;
+    this.sub = { kind: "log", job, lines: null, error: null };
+    cx.notify();
+    cx.spawn(async (cx) => {
+      const r = await this.api(`projects/${job.projectId}/jobs/${job.id}/trace`, { raw: true });
+      if (this.sub?.job !== job) return;
+      this.sub.lines = r.error ? [] : logTail(r.data, TRACE_LINES);
+      this.sub.error = r.error;
+      this.bodyScroll.scroll_to_item(Math.max(0, this.sub.lines.length - 1));
+      cx.notify();
+    });
+  }
+
+  draft(key) {
+    if (!this.drafts.has(key)) {
+      const s = TextareaState.new({ placeholder: key.endsWith(":new") ? "A comment on the merge request…" : "Reply…", rows: 4 });
+      s.on("submit", (e, cx) => { if (e.secondary) this.send(cx); });
+      this.drafts.set(key, s);
+    }
+    return this.drafts.get(key);
+  }
+
+  // Thread id, or "new" for a comment on the MR itself. The draft is kept per MR and thread until it's sent.
+  edit(cx, thread) {
+    this.editing = thread ?? "new";
+    this.draft(`${this.mr.id}:${this.editing}`).focus();
+    cx.notify();
+  }
+
+  send(cx) {
+    const target = this.editing;
+    const key = `${this.mr.id}:${target}`;
+    const state = this.drafts.get(key);
+    const body = state?.value() ?? "";
+    // Ctrl+Enter can arrive as the textarea's submit and as a key: act takes the MR's busy slot before either can start a second write.
+    if (!body.trim()) return;
+    const endpoint = target === "new" ? `${this.base()}/notes` : `${this.base()}/discussions/${target}/notes`;
+    this.act(cx, target === "new" ? "Comment" : "Reply", endpoint, { method: "POST", fields: { body } }, target === "new" ? "Comment added" : "Reply sent", (ok, here) => {
+      // Only the text that was sent goes: a failed send, or words typed while it was on its way, stay in the box.
+      if (!ok || this.drafts.get(key) !== state || state.value() !== body) return;
+      if (here && this.editing === target) { this.editing = null; this.handle.focus(); }
+      this.drafts.delete(key);
+      state.release();
+    });
+  }
+
+  resolve(cx, thread) {
+    if (!thread?.notes.some((n) => n.resolvable)) return;
+    const to = thread.open;
+    this.act(cx, to ? "Resolve" : "Unresolve", `${this.base()}/discussions/${thread.id}`, { method: "PUT", fields: { resolved: to } }, to ? "Resolved" : "Reopened the thread");
+  }
+
+  // GitLab anchors a file in the web diff by the SHA-1 of its path.
+  openFile(cx, file) { if (file) cx.open_url(`${this.d.mr.web_url}/diffs#${createHash("sha1").update(file.new_path).digest("hex")}`); }
+
+  async handOff() {
+    const m = this.d?.mr ?? this.mr;
+    const folder = await folderFor(refPath(m).split("/").pop(), this.cfg.roots, this.home);
+    closeOverlay(props().overlay);
+    run("terminal.open", {
+      argv: [...this.cfg.agent, `GitLab MR ${m.references?.full} (${m.web_url}) 을 맡아 주세요. 미해결 리뷰 thread 와 pipeline 상태부터 확인해 주세요.`],
+      folder, place: "tab", name: `mr ${m.references?.short ?? m.iid}`,
+    });
+  }
+
+  // ---- keys ----
+
+  onKey(e, cx) {
+    const k = e.key;
+    const ctrl = e.modifiers.control || e.modifiers.platform;
+    if (k === "escape") { cx.stop_propagation(); return this.back(cx); }
+    if (!this.mr) {
+      if (ctrl && k === "r") { cx.stop_propagation(); return void cx.spawn(async (cx) => this.toggleRepo(cx)); }
+      const rows = this.rows();
+      if (!rows.length || (k !== "down" && k !== "up")) return;
+      this.at = (this.at + (k === "down" ? 1 : rows.length - 1)) % rows.length;
+      this.scroll.scroll_to_item(this.at);
+      cx.stop_propagation();
+      return cx.notify();
+    }
+    if (this.editing) {
+      if (ctrl && k === "enter") { cx.stop_propagation(); this.send(cx); }
+      // Everything else is typing.
+      return;
+    }
+    if (!this.d) return;
+    cx.stop_propagation();
+    if (k === "tab") { this.tab = (this.tab + (e.modifiers.shift ? TABS.length - 1 : 1)) % TABS.length; this.sub = null; this.confirm = null; this.bodyScroll.scroll_to_item(0); return cx.notify(); }
+    if (k === "o" && !this.sub) return cx.open_url(this.d.mr.web_url);
+    if (k === "r" && !this.confirm) { this.msg = null; return void cx.spawn(async (cx) => this.loadDetail(cx)); }
+    if (this.confirm) {
+      const o = this.mergeOpts;
+      if (k === "enter") return this.confirm.kind === "merge" ? this.merge(cx) : this.close(cx);
+      if (this.confirm.kind === "merge" && "sdw".includes(k)) { const f = { s: "squash", d: "remove", w: "auto" }[k]; o[f] = !o[f]; return cx.notify(); }
+      return;
+    }
+    const items = this.items();
+    if ((k === "down" || k === "up") && items.length && !this.sub) {
+      this.cur[this.tab] = (this.cur[this.tab] + (k === "down" ? 1 : items.length - 1)) % items.length;
+      (this.tab === 4 ? this.threadScroll : this.bodyScroll).scroll_to_item(this.cur[this.tab]);
+      return cx.notify();
+    }
+    const it = items[this.cur[this.tab]];
+    switch (`${TABS[this.tab]}:${k}`) {
+      case "Overview:a": return this.approve(cx);
+      case "Overview:m": return this.can("merge") && this.ask(cx, "merge");
+      case "Overview:b": return this.rebase(cx);
+      case "Overview:c": return this.toggleState(cx);
+      case "Overview:g": return void this.handOff();
+      case "Pipeline:enter": return this.showLog(cx, it);
+      case "Pipeline:t": return this.retry(cx, this.sub?.job ?? it);
+      case "Commits:enter": return it && cx.open_url(it.web_url);
+      case "Changes:enter": if (!it || this.sub) return; this.sub = { kind: "diff", file: it }; this.bodyScroll.scroll_to_item(0); return cx.notify();
+      case "Changes:o": return this.openFile(cx, this.sub?.file ?? it);
+      case "Discussions:enter": return it && this.edit(cx, it.id);
+      case "Discussions:x": return this.resolve(cx, it);
+      case "Discussions:n": return this.edit(cx, null);
+    }
+  }
+
+  items() {
+    return [[], this.d.jobs, this.d.commits, this.d.files, this.d.threads][this.tab] ?? [];
+  }
+
+  // ---- drawing ----
+
+  render() {
+    const t = theme();
+    return v_flex()
+      .id("gitlab-mr")
+      .track_focus(this.handle)
+      .w_full()
+      .min_h(0)
+      .p(18)
+      .gap(10)
+      .bg(t.popover)
+      .text_size(13)
+      .on_key_down((e, cx) => this.onKey(e, cx))
+      .children(this.mr ? this.renderDetail(t) : this.renderList(t));
+  }
+
+  button(t, id, label, key, act, on = true) {
+    // A press on a button must not reach the row under it.
+    return h_flex().id(id).flex_none().h(24).px(8).gap(6).items_center().rounded(6)
+      .border_1().border_color(t.border).bg(t.background).text_size(11.5).text_color(on ? t.foreground : t.dim)
+      .when(on, (el) => el.cursor_pointer().hover((s) => s.bg(t.raised))
+        .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+        .on_click((_e, cx) => { cx.stop_propagation(); act(cx); }))
+      .child(label).when(Boolean(key), (el) => el.child(div().text_size(10.5).text_color(t.dim).child(key)));
+  }
+
+  problem(t, error) {
+    const tip = hint(error.kind, this.cfg.host);
+    return v_flex().gap(4).p(10).rounded(7).border_1().border_color(t.blocked ?? t.border)
+      .child(div().font_semibold().text_color(t.blocked ?? t.foreground).child(PROBLEM[error.kind] ?? PROBLEM.other))
+      .child(div().text_size(12).text_color(t.foreground).child(error.message || ""))
+      .when(Boolean(tip), (el) => el.child(div().text_size(11.5).text_color(t.dim).child(tip)));
+  }
+
+  renderList(t) {
+    const rows = this.rows();
+    this.at = Math.min(this.at, Math.max(0, rows.length - 1));
+    const now = Date.now();
+    const empty = this.list === null ? "Loading…"
+      : this.list.length === 0 ? "No open merge requests where you're a reviewer or the author"
+      : this.repo ? `No merge request matches in ${this.repo}` : "No merge request matches";
+    return [
+      h_flex().gap(8).items_center()
+        .child(div().text_size(15).font_semibold().text_color(t.foreground).child(`Merge requests${this.list ? `  (${this.list.length})` : ""}`))
+        .when(Boolean(this.repo), (el) => el.child(div().px(6).rounded(5).bg(t.hover).text_size(11.5).text_color(t.foreground).child(this.repo))),
+      h_flex().h(36).flex_none().px(10).items_center().rounded(9).border_1().border_color(t.accent).bg(t.background)
+        .child(Input.new(this.input).flex_1().h_full().text_size(12.8).text_color(t.foreground)),
+      ...(this.listError ? [this.problem(t, this.listError)] : []),
+      ...(this.repoNote ? [div().text_size(11.5).text_color(t.blocked ?? t.dim).child(this.repoNote)] : []),
+      ...(!rows.length && this.listError ? [] : [!rows.length
+        ? div().h(30).text_color(t.dim).child(empty)
+        // Popups size to content: the list needs a definite height or it collapses to 0.
+        : v_flex().id("mr-list").h(Math.min(LIST_ROWS, rows.length) * ROW).overflow_y_scrollbar().track_scroll(this.scroll).children(
+          rows.map((mr, i) => h_flex().id(`mr-${i}`).flex_none().h(ROW).px(10).gap(10).items_center().rounded(7).cursor_pointer()
+            .when(i === this.at, (el) => el.bg(t.hover))
+            .hover((s) => s.bg(t.hover))
+            .on_hover((hovered, cx) => { if (hovered && this.at !== i) { this.at = i; cx.notify(); } })
+            .on_click((_e, cx) => this.openMr(mr, cx))
+            .child(v_flex().flex_1().min_w(0).gap(2)
+              .child(div().truncate().text_color(t.foreground).child(mr.title))
+              .child(div().truncate().text_size(11).text_color(t.dim).child([
+                mr.references?.full, `${mr.source_branch} → ${mr.target_branch}`, mr.author?.username,
+                mr.why.includes("review") ? "review requested" : "", mr.draft ? "draft" : "", ago(mr.updated_at, now),
+              ].filter(Boolean).join(" · "))))
+            .child(div().flex_none().text_size(11).text_color(mr.detailed_merge_status === "mergeable" ? t.ansi2 : t.dim).child(mr.detailed_merge_status ?? ""))))]),
+      div().text_size(11).text_color(t.dim).child(`↑↓ move · Enter open · Ctrl+R ${this.repo ? "all repos" : "only the focused pane's repo"} · Esc close`),
+    ];
+  }
+
+  renderDetail(t) {
+    const mr = this.d?.mr ?? this.mr;
+    const d = this.d;
+    const open = d ? d.threads.filter((x) => x.open).length : 0;
+    const busy = this.busy.get(this.mr.id);
+    const counts = d ? ["", d.pipe?.status ?? "none", d.commits.length, d.files.length, open ? `${open}/${d.threads.length}` : d.threads.length] : [];
+    return [
+      v_flex().gap(2)
+        .child(div().text_size(15).font_semibold().text_color(t.foreground).truncate().child(mr.title))
+        .child(div().text_size(11.5).text_color(t.dim).truncate().child([mr.references?.full, `${mr.source_branch} → ${mr.target_branch}`, mr.author?.username, mr.state].filter(Boolean).join(" · "))),
+      h_flex().gap(4).children(TABS.map((name, i) => h_flex().id(`tab-${i}`).h(26).px(10).gap(6).items_center().rounded(6).cursor_pointer()
+        .when(i === this.tab, (el) => el.bg(t.hover))
+        .hover((s) => s.bg(t.hover))
+        .on_click((_e, cx) => { this.tab = i; this.sub = null; this.confirm = null; this.editing = null; this.handle.focus(); cx.notify(); })
+        .child(div().text_color(i === this.tab ? t.foreground : t.dim).child(name))
+        .when(counts[i] !== "" && counts[i] !== undefined, (el) => el.child(div().text_size(11).text_color(i === 4 && open ? t.blocked ?? t.accent : t.dim).child(String(counts[i])))))),
+      v_flex().id("mr-body").h(BODY).flex_none().border_t(1).border_color(t.border).pt(8).children(
+        !d ? [div().text_color(t.dim).child("Loading…")]
+          : !d.loaded ? [this.problem(t, d.error)]
+          : [this.renderTab(t)],
+      ),
+      div().h(18).text_size(12).truncate()
+        .text_color(busy ? t.dim : this.msg?.bad ? t.blocked ?? t.foreground : t.ansi2 ?? t.foreground)
+        .child(busy ? `${busy}…` : this.msg?.text ?? (d?.error ? `Some of it didn't load: ${d.error.message}` : "")),
+      div().text_size(11).text_color(t.dim).child(this.footer()),
+    ];
+  }
+
+  footer() {
+    if (this.editing) return "Ctrl+Enter send · Esc keep the draft and go back";
+    if (this.confirm?.kind === "merge") return "s squash · d delete source branch · w when pipeline succeeds · Enter merge · Esc cancel";
+    if (this.confirm) return "Enter close the merge request · Esc cancel";
+    const common = "Tab next tab · r refresh · o open in browser · Esc back";
+    if (this.sub?.kind === "log") return `t retry · Esc back to jobs · ${common}`;
+    if (this.sub?.kind === "diff") return "o open this file in the browser · Esc back to files";
+    return {
+      Overview: `a approve · m merge · b rebase · c close · g hand to agent · ${common}`,
+      Pipeline: `↑↓ job · Enter log · t retry · ${common}`,
+      Commits: `↑↓ · Enter open commit · ${common}`,
+      Changes: `↑↓ file · Enter diff · ${common}`,
+      Discussions: `↑↓ thread · Enter reply · x resolve · n new comment · ${common}`,
+    }[TABS[this.tab]];
+  }
+
+  renderTab(t) {
+    return [this.renderOverview, this.renderPipeline, this.renderCommits, this.renderChanges, this.renderThreads][this.tab].call(this, t);
+  }
+
+  // Rows the cursor moves over; hovering selects, as in the list.
+  rowsOf(t, id, items, row, h = 30) {
+    return v_flex().id(id).flex_1().min_h(0).overflow_y_scrollbar().track_scroll(this.bodyScroll).children(items.map((it, i) =>
+      h_flex().id(`${id}-${i}`).flex_none().h(h).px(8).gap(10).items_center().rounded(6).cursor_pointer()
+        .when(i === this.cur[this.tab], (el) => el.bg(t.hover))
+        .hover((s) => s.bg(t.hover))
+        .on_hover((hovered, cx) => { if (hovered && this.cur[this.tab] !== i) { this.cur[this.tab] = i; cx.notify(); } })
+        .children(row(it, i, i === this.cur[this.tab]))));
+  }
+
+  // Room for a selected row's buttons on every row, so the columns don't move with the cursor.
+  slot(buttons) { return h_flex().w(150).flex_none().gap(6).justify_end().children(buttons || []); }
+
+  renderOverview(t) {
+    const d = this.d;
+    const m = d.mr;
+    const a = d.approvals ?? {};
+    const field = (k, v) => h_flex().gap(10).child(div().w(120).flex_none().text_color(t.dim).child(k)).child(div().flex_1().min_w(0).text_color(t.foreground).child(v));
+    const opened = m.state === "opened";
+    const o = this.mergeOpts;
+    const toggle = (id, on, label, key, flip) => this.button(t, id, `${on ? "☑" : "☐"} ${label}`, key, (cx) => { flip(); cx.notify(); });
+    return v_flex().id("ov").flex_1().min_h(0).gap(6).overflow_y_scrollbar().track_scroll(this.bodyScroll)
+      .child(field("Branches", `${m.source_branch} → ${m.target_branch}`))
+      .child(field("Author", `${m.author?.name ?? ""} (${m.author?.username ?? ""})`))
+      .child(field("Reviewers", (m.reviewers ?? []).map((r) => r.username).join(", ") || "none"))
+      .child(field("Approvals", [
+        (a.approved_by ?? []).map((x) => x.user.username).join(", ") || "none yet",
+        a.approvals_left ? `${a.approvals_left} more needed` : "",
+        a.user_has_approved ? "you approved" : "",
+      ].filter(Boolean).join(" · ")))
+      .child(field("Merge status", `${m.detailed_merge_status ?? m.merge_status ?? "unknown"}${m.has_conflicts ? " · has conflicts" : ""}${m.draft ? " · draft" : ""}${m.merge_error ? ` · ${m.merge_error}` : ""}`))
+      .child(field("Pipeline", d.pipe ? `${d.pipe.status} (#${d.pipe.id})` : "none"))
+      .child(h_flex().gap(6).pt(4).flex_wrap()
+        .when(opened, (el) => el
+          .child(this.button(t, "b-approve", a.user_has_approved ? "Unapprove" : "Approve", "a", (cx) => this.approve(cx), this.can("approve")))
+          .child(this.button(t, "b-merge", "Merge…", "m", (cx) => this.ask(cx, "merge"), this.can("merge")))
+          .child(this.button(t, "b-rebase", "Rebase", "b", (cx) => this.rebase(cx), this.can("rebase"))))
+        .child(this.button(t, "b-state", opened ? "Close…" : "Reopen", "c", (cx) => this.toggleState(cx), this.can("state")))
+        .child(this.button(t, "b-web", "Open in browser", "o", (cx) => cx.open_url(m.web_url)))
+        .child(this.button(t, "b-agent", "Hand to agent", "g", () => void this.handOff())))
+      .when(this.confirm?.kind === "merge", (el) => el.child(h_flex().gap(6).p(8).rounded(7).border_1().border_color(t.accent).flex_wrap().items_center()
+        .child(toggle("t-squash", o.squash, "Squash", "s", () => { o.squash = !o.squash; }))
+        .child(toggle("t-remove", o.remove, "Delete source branch", "d", () => { o.remove = !o.remove; }))
+        .child(toggle("t-auto", o.auto, "When pipeline succeeds", "w", () => { o.auto = !o.auto; }))
+        .child(this.button(t, "b-merge-go", "Merge", "Enter", (cx) => this.merge(cx)))
+        .child(this.button(t, "b-merge-no", "Cancel", "Esc", (cx) => { this.confirm = null; cx.notify(); }))))
+      .when(this.confirm?.kind === "close", (el) => el.child(h_flex().gap(6).p(8).rounded(7).border_1().border_color(t.blocked ?? t.accent).items_center()
+        .child(div().text_color(t.foreground).child(`Close ${m.references?.short ?? ""} without merging?`))
+        .child(this.button(t, "b-close-go", "Close", "Enter", (cx) => this.close(cx)))
+        .child(this.button(t, "b-close-no", "Cancel", "Esc", (cx) => { this.confirm = null; cx.notify(); }))))
+      .child(div().pt(6).border_t(1).border_color(t.border).text_size(12.5).line_height("19px").text_color(t.foreground).child(m.description?.trim() || "(no description)"));
+  }
+
+  renderPipeline(t) {
+    const d = this.d;
+    if (this.sub?.kind === "log") return this.renderLog(t);
+    if (!d.pipe) return div().text_color(t.dim).child("This merge request has no pipeline");
+    const color = (s) => (s === "success" ? t.ansi2 : s === "failed" ? t.blocked ?? t.ansi1 : ACTIVE.has(s) ? t.working ?? t.accent : t.dim);
+    return v_flex().flex_1().min_h(0).gap(6)
+      .child(h_flex().gap(8).child(div().text_color(color(d.pipe.status)).child(`Pipeline #${d.pipe.id} ${d.pipe.status}`))
+        .child(this.button(t, "b-pipe-web", "Open", null, (cx) => cx.open_url(d.pipe.web_url))))
+      .child(this.rowsOf(t, "jobs", d.jobs, (j, i, sel) => [
+        div().w(110).flex_none().truncate().text_size(11.5).text_color(t.dim).child(j.stage),
+        div().flex_1().min_w(0).truncate().text_color(t.foreground).child(j.name),
+        div().w(90).flex_none().text_size(11.5).text_color(color(j.status)).child(`${j.status}${j.allow_failure && j.status === "failed" ? " (allowed)" : ""}`),
+        div().w(50).flex_none().text_size(11).text_color(t.dim).child(j.duration ? `${Math.round(j.duration)}s` : ""),
+        this.slot(sel && [this.button(t, `b-log-${i}`, "Log", "Enter", (cx) => this.showLog(cx, j)), this.button(t, `b-retry-${i}`, "Retry", "t", (cx) => this.retry(cx, j))]),
+      ]));
+  }
+
+  mono(t) {
+    const s = settings();
+    return (el) => el.font_family(typeof s.font_family === "string" ? s.font_family : "monospace").text_size(12);
+  }
+
+  renderLog(t) {
+    const { job, lines, error } = this.sub;
+    return v_flex().flex_1().min_h(0).gap(6)
+      .child(h_flex().gap(8).items_center().child(div().text_color(t.foreground).child(`${job.stage} / ${job.name} · ${job.status} · last ${TRACE_LINES} lines`))
+        .child(this.button(t, "b-log-retry", "Retry", "t", (cx) => this.retry(cx, job)))
+        .child(this.button(t, "b-log-web", "Open", null, (cx) => cx.open_url(job.web_url))))
+      .child(error ? this.problem(t, error) : lines === null ? div().text_color(t.dim).child("Loading the log…")
+        : v_flex().id("log").flex_1().min_h(0).overflow_y_scrollbar().track_scroll(this.bodyScroll).map(this.mono(t))
+          .children(lines.length ? lines.map((l) => div().flex_none().text_color(t.foreground).child(l || " ")) : [div().text_color(t.dim).child("The log is empty")]));
+  }
+
+  renderCommits(t) {
+    const now = Date.now();
+    if (!this.d.commits.length) return div().text_color(t.dim).child("No commits");
+    return this.rowsOf(t, "commits", this.d.commits, (c) => [
+      div().w(70).flex_none().text_color(t.accent).map(this.mono(t)).child(c.short_id),
+      div().flex_1().min_w(0).truncate().text_color(t.foreground).child(c.title),
+      div().w(110).flex_none().truncate().text_size(11.5).text_color(t.dim).child(c.author_name),
+      div().w(70).flex_none().text_size(11).text_color(t.dim).child(ago(c.committed_date ?? c.created_at, now)),
+    ]);
+  }
+
+  renderChanges(t) {
+    if (this.sub?.kind === "diff") return this.renderDiff(t, this.sub.file);
+    if (!this.d.files.length) return div().text_color(t.dim).child("No changed files");
+    return this.rowsOf(t, "files", this.d.files, (f, i, sel) => [
+      div().flex_1().min_w(0).truncate().text_color(t.foreground).child(f.renamed_file ? `${f.old_path} → ${f.new_path}` : f.new_path),
+      div().flex_none().text_size(11).text_color(t.dim).child(f.new_file ? "new" : f.deleted_file ? "deleted" : ""),
+      div().w(50).flex_none().text_size(11.5).text_color(t.ansi2).child(`+${f.add}`),
+      div().w(50).flex_none().text_size(11.5).text_color(t.ansi1).child(`-${f.del}`),
+      this.slot(sel && [this.button(t, `b-diff-${i}`, "Diff", "Enter", (cx) => { this.sub = { kind: "diff", file: f }; this.bodyScroll.scroll_to_item(0); cx.notify(); })]),
+    ]);
+  }
+
+  diffLine(t, r, mark) {
+    const color = r.kind === "+" ? t.ansi2 : r.kind === "-" ? t.ansi1 : r.kind === "@@" ? t.ansi6 ?? t.accent : r.kind === "\\" ? t.dim : t.foreground;
+    return h_flex().flex_none().gap(8).when(Boolean(mark), (el) => el.bg(t.hover)).map(this.mono(t))
+      .child(div().w(40).flex_none().text_color(t.dim).child(r.old == null ? "" : String(r.old)))
+      .child(div().w(40).flex_none().text_color(t.dim).child(r.new == null ? "" : String(r.new)))
+      .child(div().flex_1().min_w(0).text_color(color).child(r.text || " "));
+  }
+
+  renderDiff(t, f) {
+    const rows = diffRows(f.diff);
+    const note = f.too_large || f.collapsed || !f.diff ? "GitLab doesn't send this diff (too large, binary or collapsed): open it in the browser" : null;
+    return v_flex().flex_1().min_h(0).gap(6)
+      .child(h_flex().gap(8).items_center().child(div().flex_1().min_w(0).truncate().text_color(t.foreground).child(f.new_path))
+        .child(div().text_size(11.5).text_color(t.ansi2).child(`+${f.add}`)).child(div().text_size(11.5).text_color(t.ansi1).child(`-${f.del}`))
+        .child(this.button(t, "b-file-web", "Open in browser", "o", (cx) => this.openFile(cx, f))))
+      .child(note ? div().text_color(t.dim).child(note)
+        : v_flex().id("diff").flex_1().min_h(0).overflow_y_scrollbar().track_scroll(this.bodyScroll)
+          .children([...rows.slice(0, DIFF_ROWS).map((r) => this.diffLine(t, r)),
+            ...(rows.length > DIFF_ROWS ? [div().text_color(t.dim).child(`${rows.length - DIFF_ROWS} more lines: open it in the browser`)] : [])]));
+  }
+
+  renderThreads(t) {
+    const d = this.d;
+    const now = Date.now();
+    const where = (n) => n.position && `${n.position.new_path ?? n.position.old_path}:${n.position.new_line ?? n.position.old_line}`;
+    if (this.editing === "new") return this.renderEditor(t, "new", "New comment on the merge request");
+    if (!d.threads.length) {
+      return v_flex().gap(8).child(div().text_color(t.dim).child("No discussions yet"))
+        .child(h_flex().child(this.button(t, "b-new", "New comment", "n", (cx) => this.edit(cx, null))));
+    }
+    const at = Math.min(this.cur[4], d.threads.length - 1);
+    const th = d.threads[at];
+    const people = th.notes.filter((n) => !n.system);
+    const pos = th.notes[0].position;
+    const head = d.mr.diff_refs?.head_sha;
+    // shortcut: the MR and /diffs are read in parallel, so a push between them can pair the old head_sha with the new diff; take the diff from /versions (it carries its own head_sha) if that shows up.
+    const ctx = contextOf(d.files, pos, head);
+    const canResolve = th.notes.some((n) => n.resolvable);
+    return v_flex().flex_1().min_h(0).gap(8)
+      .child(v_flex().id("threads").flex_none().h(Math.min(THREAD_ROWS, d.threads.length) * 34).overflow_y_scrollbar().track_scroll(this.threadScroll)
+        .children(d.threads.map((x, i) => {
+          const n = x.notes.find((y) => !y.system);
+          return h_flex().id(`th-${i}`).flex_none().h(34).px(8).gap(8).items_center().rounded(6).cursor_pointer()
+            .when(i === at, (el) => el.bg(t.hover))
+            .hover((s) => s.bg(t.hover))
+            .on_click((_e, cx) => { this.cur[4] = i; this.editing = null; this.handle.focus(); cx.notify(); })
+            .child(div().w(14).flex_none().text_color(x.open ? t.blocked ?? t.accent : t.dim).child(x.open ? "●" : x.notes.some((y) => y.resolvable) ? "✓" : "·"))
+            .child(div().w(100).flex_none().truncate().text_size(11.5).text_color(t.dim).child(n.author?.username ?? ""))
+            .child(div().flex_1().min_w(0).truncate().text_color(t.foreground).child(firstLine(n.body)))
+            .child(div().flex_none().max_w(220).truncate().text_size(11).text_color(t.dim).child(where(n) || ""))
+            .child(div().w(30).flex_none().text_size(11).text_color(t.dim).child(x.notes.filter((y) => !y.system).length > 1 ? `+${x.notes.filter((y) => !y.system).length - 1}` : ""));
+        })))
+      .child(h_flex().gap(6).items_center()
+        .child(div().flex_1().min_w(0).truncate().text_size(11.5).text_color(t.dim).child(where(th.notes[0]) ? `${where(th.notes[0])}${ctx ? "" : outdated(pos, head) ? " (outdated: on an earlier version of the diff)" : " (not in the current diff)"}` : "On the merge request"))
+        .child(this.button(t, "b-reply", "Reply", "Enter", (cx) => this.edit(cx, th.id)))
+        .when(canResolve, (el) => el.child(this.button(t, "b-resolve", th.open ? "Resolve" : "Unresolve", "x", (cx) => this.resolve(cx, th))))
+        .child(this.button(t, "b-new", "New comment", "n", (cx) => this.edit(cx, null))))
+      .child(v_flex().id("thread").flex_1().min_h(0).gap(8).overflow_y_scrollbar().track_scroll(this.bodyScroll)
+        .when(Boolean(ctx), (el) => el.child(v_flex().flex_none().p(6).rounded(6).bg(t.background).children(ctx.map((r) => this.diffLine(t, r, r.here)))))
+        .children(th.notes.map((n) => n.system
+          ? div().flex_none().text_size(11.5).text_color(t.dim).child(`${n.author?.username ?? ""} ${firstLine(n.body)}`)
+          : v_flex().flex_none().gap(2)
+            .child(div().text_size(11.5).text_color(t.dim).child(`${n.author?.name ?? ""} (${n.author?.username ?? ""}) · ${ago(n.created_at, now)}`))
+            .child(div().text_size(12.5).line_height("19px").text_color(t.foreground).child(n.body)))))
+      .when(this.editing === th.id, (el) => el.child(this.renderEditor(t, th.id, `Reply to ${people[0]?.author?.username ?? "the thread"}`)));
+  }
+
+  renderEditor(t, target, title) {
+    const state = this.draft(`${this.mr.id}:${target}`);
+    return v_flex().flex_none().gap(6).p(8).rounded(7).border_1().border_color(t.accent)
+      .child(div().text_size(11.5).text_color(t.dim).child(title))
+      .child(Textarea.new(state).h(96).text_size(12.5).text_color(t.foreground))
+      .child(h_flex().gap(6)
+        .child(this.button(t, "b-send", "Send", "Ctrl+Enter", (cx) => this.send(cx), !this.busy.has(this.mr.id)))
+        .child(this.button(t, "b-cancel", "Cancel", "Esc", (cx) => { this.editing = null; this.handle.focus(); cx.notify(); })));
+  }
+}
