@@ -8,10 +8,10 @@ import { v_flex, h_flex, InputState, Input, TextareaState, Textarea, ScrollHandl
 import { appHome, checking, closeOverlay, exec, focused, home, props, readTextFile, run, settings, theme, window, writeTextFile } from "herdr";
 import { exists } from "fs/promises";
 import { createHash } from "crypto";
-import { mergeLists, filterMrs, refPath, remotePath, sortThreads, diffRows, countLines, contextOf, outdated, logTail, stagesOf, classify, ago, cleanHost, withHost, stateOf, mergeStatusText, absoluteLinks, splitResponse, pageInfo, allPage } from "./logic.js";
+import { mergeLists, filterMrs, refPath, remotePath, sortThreads, diffRows, countLines, contextOf, outdated, logTail, stagesOf, classify, ago, cleanHost, withHost, stateOf, mergeStatusText, absoluteLinks, splitResponse, pageInfo, allPage, statusTone } from "./logic.js";
 
 const TABS = ["Overview", "Pipeline", "Commits", "Changes", "Discussions"];
-const ROW = 44;
+const ROW = 52;
 const LIST_ROWS = 9;
 const BODY = 470;
 const WIDE = 900;
@@ -20,6 +20,8 @@ const STATES = [["opened", "Open", "open"], ["merged", "Merged", "merged"], ["cl
 // Every state reads one of these, a page at a time. All merges the other two (see readAll).
 const SCOPES = [["all", "All"], ["mine", "Mine"], ["review", "Review requested"]];
 const PAGE = 50;
+// A theme colour at low alpha, for a fill behind text in that colour; `or` when the token isn't #rrggbb.
+const tint = (c, or, alpha = "26") => (/^#[0-9a-f]{6}$/i.test(c ?? "") ? c + alpha : or);
 const LIST_W = 340;
 const THREAD_ROWS = 5;
 const TRACE_LINES = 200;
@@ -243,7 +245,7 @@ export default class GitlabMr extends View {
       const need = got.need;
       if (!need.length) {
         const totals = [src.review.total, src.mine.total];
-        return { rows: got.rows, paging: { page: got.page, total: null, pages: null, upTo: totals.includes(null) ? null : totals[0] + totals[1], next: got.next, prev: got.prev } };
+        return { rows: got.rows, paging: { page: got.page, total: got.total, pages: null, upTo: totals.includes(null) ? null : totals[0] + totals[1], next: got.next, prev: got.prev } };
       }
       const read = await Promise.all(need.map((k) => this.api(`${query[k]}&page=${src[k].next}`, { want: "array", include: true })));
       const errors = read.map((g) => g.error).filter(Boolean);
@@ -802,21 +804,32 @@ export default class GitlabMr extends View {
       ]);
   }
 
-  button(t, id, label, key, act, on = true) {
+  // tone: a colour for a write that's hard to take back (Merge, Close), tinted like a pill.
+  button(t, id, label, key, act, on = true, tone = null) {
     // A press on a button must not reach the row under it.
-    return h_flex().id(id).flex_none().h(24).px(8).gap(6).items_center().rounded(6)
-      .border_1().border_color(t.border).bg(t.background).text_size(11.5).text_color(on ? t.foreground : t.dim)
-      .when(on, (el) => el.cursor_pointer().hover((s) => s.bg(t.raised))
+    return h_flex().id(id).flex_none().h(26).px(10).gap(6).items_center().rounded(6).text_size(12)
+      .bg(on && tone ? tint(tone, t.chrome) : t.chrome).text_color(!on ? t.dim : tone ?? t.foreground).when(on && Boolean(tone), (el) => el.font_semibold())
+      .when(on, (el) => el.cursor_pointer().hover((s) => s.bg(tone ? tint(tone, t.hover, "40") : t.hover))
         .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
         .on_click((_e, cx) => { cx.stop_propagation(); act(cx); }))
       .child(label).when(Boolean(key), (el) => el.child(div().text_size(10.5).text_color(t.dim).child(key)));
   }
 
+  // A filled, tinted label, as Herdr's own agent list draws a blocked agent.
+  pill(t, text, c) {
+    return div().flex_none().h(18).px(6).flex().items_center().rounded(5).bg(tint(c, t.hover)).text_size(10.5).font_semibold().text_color(c ?? t.foreground).child(text);
+  }
+
   // Open, Draft, Merged, Closed or Locked, in the state's colour.
   badge(t, mr) {
     const s = stateOf(mr);
-    const c = { Open: t.ansi2, Draft: t.dim, Merged: t.ansi5, Closed: t.blocked ?? t.ansi1, Locked: t.ansi3 }[s] ?? t.dim;
-    return div().flex_none().px(6).rounded(5).border_1().border_color(c ?? t.border).text_size(10.5).text_color(c ?? t.foreground).child(s);
+    return this.pill(t, s, { Open: t.ansi2, Draft: t.muted, Merged: t.ansi5, Closed: t.blocked ?? t.ansi1, Locked: t.ansi3 }[s] ?? t.muted);
+  }
+
+  // An open MR's merge status, coloured by what it means for merging.
+  statusPill(t, status) {
+    const c = { go: t.ansi2, stop: t.blocked ?? t.ansi1, wait: t.working ?? t.ansi3, quiet: t.muted, todo: t.ansi3 ?? t.accent }[statusTone(status)];
+    return this.pill(t, mergeStatusText(status), c);
   }
 
   renderBanner(t) {
@@ -851,24 +864,29 @@ export default class GitlabMr extends View {
       : this.list.length === 0 ? `No ${word} merge requests ${{ all: "where you're a reviewer or the author", mine: "you opened", review: "where you're a reviewer" }[this.scope]}`
       : this.repo ? `No merge request matches in ${this.repo}` : "No merge request matches";
     // GitLab's total for the scope and search (for All, an upper bound), not the rows on this page.
+    // "up to" only while All hasn't read both lists to the end; then the count is exact.
     const total = !p ? "" : p.total !== null ? p.total.toLocaleString() : p.upTo != null ? `up to ${p.upTo.toLocaleString()}` : "";
-    const where = !p ? "" : `page ${p.page}${p.pages === null ? "" : `/${p.pages}`}`;
-    const count = !this.list ? "" : !p ? `  (${this.list.length})` : `  (${total ? `${total} · ` : ""}${where})`;
-    const seg = (id, items, cur, set) => h_flex().gap(4).children(items.map(([v, label]) => h_flex().id(`${id}-${v}`).h(24).px(10).items_center().rounded(6).cursor_pointer()
-      .when(v === cur, (el) => el.bg(t.hover))
-      .hover((st) => st.bg(t.hover))
+    const count = !this.list ? "" : !p ? String(this.list.length) : total;
+    const where = !p || (p.page === 1 && !p.next) ? "" : `page ${p.page}${p.pages === null ? "" : `/${p.pages}`}`;
+    // Segmented control: a tinted group, the chosen item filled with `selected`.
+    const seg = (id, items, cur, set) => h_flex().flex_none().p(2).gap(2).rounded(8).bg(t.chrome).children(items.map(([v, label]) => h_flex().id(`${id}-${v}`).h(24).px(10).items_center().rounded(6).cursor_pointer()
+      .when(v === cur, (el) => el.bg(t.selected))
+      .when(v !== cur, (el) => el.hover((st) => st.bg(t.hover)))
       .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
       .on_click((_e, cx) => { cx.stop_propagation(); set(cx, v); })
-      .child(div().text_size(12).text_color(v === cur ? t.foreground : t.dim).child(label))));
+      .child(div().text_size(12).when(v === cur, (el) => el.font_semibold()).text_color(v === cur ? t.foreground : t.muted).child(label))));
     return [
       h_flex().gap(8).items_center()
-        .child(div().text_size(15).font_semibold().text_color(t.foreground).child(`Merge requests${count}`))
+        .child(div().text_size(15).font_semibold().text_color(t.foreground).child("Merge requests"))
+        .when(Boolean(count), (el) => el.child(div().flex_none().h(18).px(7).flex().items_center().rounded(9).bg(t.chrome).text_size(11).font_semibold().text_color(t.muted).child(count)))
+        .when(Boolean(where), (el) => el.child(div().text_size(11.5).text_color(t.dim).child(where)))
         .when(this.loading && this.list !== null, (el) => el.child(div().text_size(11.5).text_color(t.dim).child(this.filter.trim() ? "Searching GitLab…" : "Loading…")))
         .when(Boolean(this.repo), (el) => el.child(div().px(6).rounded(5).bg(t.hover).text_size(11.5).text_color(t.foreground).child(this.repo)))
         // A panel stays open: reading again is a button, and r once the keyboard is off the filter.
         .when(!this.popup, (el) => el.child(div().flex_1()).child(this.button(t, "b-reload", "Reload", "r", (cx) => this.reloadList(cx)))),
-      h_flex().gap(12).flex_wrap().items_center()
+      h_flex().gap(8).flex_wrap().items_center()
         .child(seg("state", STATES, this.state, (cx, v) => this.setState(cx, v)))
+        .child(div().flex_none().w(1).h(18).bg(t.border))
         .child(seg("scope", SCOPES, this.scope, (cx, v) => this.setScope(cx, v))),
       h_flex().h(36).flex_none().px(10).items_center().rounded(9).border_1().border_color(t.accent).bg(t.background)
         .child(Input.new(this.input).flex_1().h_full().text_size(12.8).text_color(t.foreground)),
@@ -880,26 +898,28 @@ export default class GitlabMr extends View {
       ...(!rows.length && this.listError ? [] : [!rows.length
         ? div().h(30).text_color(t.dim).child(empty)
         // Popups size to content: the list needs a definite height or it collapses to 0. A panel's list takes what's left.
-        : v_flex().id("mr-list").map((el) => this.popup ? el.h(Math.min(LIST_ROWS, rows.length) * ROW) : el.flex_1().min_h(0)).overflow_y_scrollbar().track_scroll(this.scroll).children(
-          rows.map((mr, i) => h_flex().id(`mr-${i}`).flex_none().h(ROW).px(10).gap(10).items_center().rounded(7).cursor_pointer()
-            .when(i === this.at, (el) => el.bg(t.hover))
-            .hover((s) => s.bg(t.hover))
+        : v_flex().id("mr-list").gap(2).map((el) => this.popup ? el.h(Math.min(LIST_ROWS, rows.length) * (ROW + 2) - 2) : el.flex_1().min_h(0)).overflow_y_scrollbar().track_scroll(this.scroll).children(
+          rows.map((mr, i) => h_flex().id(`mr-${i}`).flex_none().h(ROW).px(10).gap(10).items_center().rounded(8).cursor_pointer()
+            .when(i === this.at, (el) => el.bg(t.selected))
+            .when(i !== this.at, (el) => el.border_b(1).border_color(t.border).hover((s) => s.bg(t.hover)))
             .on_hover((hovered, cx) => { if (hovered && this.at !== i) { this.at = i; cx.notify(); } })
             .on_click((_e, cx) => this.openMr(mr, cx))
-            .child(v_flex().flex_1().min_w(0).gap(2)
-              .child(h_flex().gap(6).items_center().child(this.badge(t, mr)).child(div().flex_1().min_w(0).truncate().text_color(t.foreground).child(mr.title)))
-              .child(div().truncate().text_size(11).text_color(t.dim).child([
+            .child(v_flex().flex_1().min_w(0).gap(4)
+              .child(h_flex().gap(6).items_center().child(this.badge(t, mr)).child(div().flex_1().min_w(0).truncate().font_medium().text_color(t.foreground).child(mr.title)))
+              .child(div().truncate().text_size(11.5).text_color(t.muted).child([
                 mr.references?.full, `${mr.source_branch} → ${mr.target_branch}`, mr.author?.username,
                 // Only All mixes the two; in Review requested every row is one.
                 this.scope === "all" && mr.why.includes("review") ? "review requested" : "", ago(mr.updated_at, now),
               ].filter(Boolean).join(" · "))))
-            .child(div().flex_none().text_size(11).text_color(mr.detailed_merge_status === "mergeable" ? t.ansi2 : t.dim).child(mr.state === "opened" ? mergeStatusText(mr.detailed_merge_status) : ""))))]),
+            // A draft's status only repeats its badge.
+            .when(mr.state === "opened" && Boolean(mr.detailed_merge_status) && mr.detailed_merge_status !== "draft_status", (el) => el.child(this.statusPill(t, mr.detailed_merge_status)))))]),
       ...(p && (p.prev || p.next) ? [h_flex().gap(10).items_center().justify_center()
         .child(this.button(t, "b-prev", "‹ Prev", "PgUp", (cx) => this.turnPage(cx, -1), p.prev && !this.loading))
         .child(div().text_size(11.5).text_color(t.dim).child(`page ${p.page}${p.pages === null ? "" : ` / ${p.pages}`}${total ? ` (${total})` : ""}`))
         .child(this.button(t, "b-next", "Next ›", "PgDn", (cx) => this.turnPage(cx, 1), p.next && !this.loading))] : []),
-      div().text_size(11).text_color(t.dim).child((this.loginShown(true) ? `l log in · r try again${rows.length ? " · ↑↓ move · Enter open" : ""}`
-        : `↑↓ move · Enter open · PgUp PgDn page · Ctrl+Shift+S All/Mine/Review requested · Ctrl+[ Ctrl+] Open/Merged/Closed · Ctrl+R ${this.repo ? "all repos" : "only the focused pane's repo"}`) + (this.popup ? " · Esc close" : "")),
+      // One line: the rest of the keys are in RECIPE.md.
+      div().flex_none().truncate().text_size(11).text_color(t.dim).child((this.loginShown(true) ? `l log in · r try again${rows.length ? " · ↑↓ Enter open" : ""}`
+        : `↑↓ Enter open · PgUp PgDn page · Ctrl+[ ] state · Ctrl+Shift+S scope · Ctrl+R ${this.repo ? "all repos" : "this repo"}`) + (this.popup ? " · Esc close" : "")),
     ];
   }
 
@@ -912,15 +932,18 @@ export default class GitlabMr extends View {
     return [
       v_flex().gap(2)
         .child(h_flex().gap(8).items_center().child(this.button(t, "b-back", "← Back", "Esc", (cx) => this.back(cx))).child(this.badge(t, mr)).child(div().flex_1().min_w(0).text_size(15).font_semibold().text_color(t.foreground).truncate().child(mr.title)))
-        .child(div().text_size(11.5).text_color(t.dim).truncate().child([mr.references?.full, `${mr.source_branch} → ${mr.target_branch}`, mr.author?.username].filter(Boolean).join(" · "))),
+        .child(div().text_size(11.5).text_color(t.muted).truncate().child([mr.references?.full, `${mr.source_branch} → ${mr.target_branch}`, mr.author?.username].filter(Boolean).join(" · "))),
       ...(this.banner?.id === this.mrKey() ? [this.renderBanner(t)] : []),
-      h_flex().gap(4).children(TABS.map((name, i) => h_flex().id(`tab-${i}`).h(26).px(10).gap(6).items_center().rounded(6).cursor_pointer()
-        .when(i === this.tab, (el) => el.bg(t.hover))
-        .hover((s) => s.bg(t.hover))
+      // Tabs underlined, on a rule that also tops the body.
+      h_flex().flex_none().gap(2).border_b(1).border_color(t.border).children(TABS.map((name, i) => h_flex().id(`tab-${i}`).h(32).px(10).gap(6).items_center().cursor_pointer()
+        .border_b(2).border_color(i === this.tab ? t.accent : tint(t.border, t.background, "00"))
+        .when(i !== this.tab, (el) => el.hover((s) => s.bg(t.hover)))
         .on_click((_e, cx) => { this.tab = i; this.sub = null; this.confirm = null; this.editing = null; this.handle.focus(); cx.notify(); })
-        .child(div().text_color(i === this.tab ? t.foreground : t.dim).child(name))
-        .when(counts[i] !== "" && counts[i] !== undefined, (el) => el.child(div().text_size(11).text_color(i === 4 && open ? t.blocked ?? t.accent : t.dim).child(String(counts[i])))))),
-      v_flex().id("mr-body").map((el) => this.popup ? el.h(BODY).flex_none() : el.flex_1().min_h(0)).border_t(1).border_color(t.border).pt(8).children(
+        .child(div().when(i === this.tab, (el) => el.font_semibold()).text_color(i === this.tab ? t.foreground : t.muted).child(name))
+        .when(counts[i] !== "" && counts[i] !== undefined, (el) => el.child(i === 4 && open
+          ? this.pill(t, String(counts[i]), t.blocked ?? t.accent)
+          : div().text_size(11).text_color(t.dim).child(String(counts[i])))))),
+      v_flex().id("mr-body").map((el) => this.popup ? el.h(BODY).flex_none() : el.flex_1().min_h(0)).pt(4).children(
         !d ? [div().text_color(t.dim).child("Loading…")]
           // One host field on screen: side by side, the list's box has it when both are up.
           : !d.loaded ? [this.problem(t, d.error, !(this.wide() && this.loginShown(true)))]
@@ -960,8 +983,8 @@ export default class GitlabMr extends View {
   rowsOf(t, id, items, row, { at = this.cur[this.tab], pick = (i) => { this.cur[this.tab] = i; }, open } = {}) {
     return v_flex().id(id).flex_1().min_h(0).overflow_y_scrollbar().track_scroll(this.bodyScroll).children(items.map((it, i) =>
       h_flex().id(`${id}-${i}`).flex_none().h(30).px(8).gap(10).items_center().rounded(6).cursor_pointer()
-        .when(i === at, (el) => el.bg(t.hover))
-        .hover((s) => s.bg(t.hover))
+        .when(i === at, (el) => el.bg(t.selected))
+        .when(i !== at, (el) => el.hover((s) => s.bg(t.hover)))
         .on_hover((hovered, cx) => { if (hovered && at !== i) { pick(i); cx.notify(); } })
         .when(Boolean(open), (el) => el.on_click((_e, cx) => { pick(i); open(it, cx); }))
         .children(row(it, i, i === at))));
@@ -974,7 +997,10 @@ export default class GitlabMr extends View {
     const d = this.d;
     const m = d.mr;
     const a = d.approvals ?? {};
-    const field = (k, v) => h_flex().gap(10).child(div().w(120).flex_none().text_color(t.dim).child(k)).child(div().flex_1().min_w(0).text_color(t.foreground).child(v));
+    const field = (k, v) => h_flex().gap(10).min_h(24).items_center()
+      .child(div().w(110).flex_none().text_size(12).text_color(t.dim).child(k))
+      .child(typeof v === "string" ? div().flex_1().min_w(0).text_color(t.foreground).child(v) : h_flex().flex_1().min_w(0).gap(6).items_center().flex_wrap().children(v));
+    const pipeTone = { success: t.ansi2, failed: t.blocked ?? t.ansi1, running: t.working, pending: t.working, canceled: t.muted, skipped: t.muted, manual: t.ansi3 };
     const opened = m.state === "opened";
     const o = this.mergeOpts;
     const toggle = (id, on, label, key, flip) => this.button(t, id, `${on ? "☑" : "☐"} ${label}`, key, (cx) => { flip(); cx.notify(); });
@@ -988,25 +1014,30 @@ export default class GitlabMr extends View {
         a.user_has_approved ? "you approved" : "",
       ].filter(Boolean).join(" · ")))
       // Only an open MR has a merge status worth reading; the badge says the rest.
-      .when(opened, (el) => el.child(field("Merge status", `${m.detailed_merge_status ? mergeStatusText(m.detailed_merge_status) : m.merge_status ?? "unknown"}${m.has_conflicts ? " · has conflicts" : ""}${m.draft ? " · draft" : ""}${m.merge_error ? ` · ${m.merge_error}` : ""}`)))
-      .child(field("Pipeline", d.pipe ? `${d.pipe.status} (#${d.pipe.id})` : "none"))
+      .when(opened, (el) => el.child(field("Merge status", [
+        m.detailed_merge_status ? this.statusPill(t, m.detailed_merge_status) : div().text_color(t.foreground).child(m.merge_status ?? "unknown"),
+        ...(m.has_conflicts && m.detailed_merge_status !== "conflict" ? [this.pill(t, "Has conflicts", t.blocked ?? t.ansi1)] : []),
+        ...(m.draft && m.detailed_merge_status !== "draft_status" ? [this.pill(t, "Draft", t.muted)] : []),
+        ...(m.merge_error ? [div().min_w(0).text_size(12).text_color(t.blocked ?? t.foreground).child(m.merge_error)] : []),
+      ])))
+      .child(field("Pipeline", d.pipe ? [this.pill(t, d.pipe.status, pipeTone[d.pipe.status] ?? t.muted), div().text_size(12).text_color(t.dim).child(`#${d.pipe.id}`)] : "none"))
       .child(h_flex().gap(6).pt(4).flex_wrap()
         .when(opened, (el) => el
           .child(this.button(t, "b-approve", a.user_has_approved ? "Unapprove" : "Approve", "a", (cx) => this.approve(cx), this.can("approve")))
-          .child(this.button(t, "b-merge", "Merge…", "m", (cx) => this.ask(cx, "merge"), this.can("merge")))
+          .child(this.button(t, "b-merge", "Merge…", "m", (cx) => this.ask(cx, "merge"), this.can("merge"), t.ansi2))
           .child(this.button(t, "b-rebase", "Rebase", "b", (cx) => this.rebase(cx), this.can("rebase"))))
-        .child(this.button(t, "b-state", opened ? "Close…" : "Reopen", "c", (cx) => this.toggleState(cx), this.can("state")))
+        .child(this.button(t, "b-state", opened ? "Close…" : "Reopen", "c", (cx) => this.toggleState(cx), this.can("state"), opened ? t.blocked ?? t.ansi1 : null))
         .child(this.button(t, "b-web", "Open in browser", "o", (cx) => cx.open_url(m.web_url)))
         .child(this.button(t, "b-agent", "Hand to agent", "g", () => void this.handOff())))
       .when(this.confirm?.kind === "merge", (el) => el.child(h_flex().gap(6).p(8).rounded(7).border_1().border_color(t.accent).flex_wrap().items_center()
         .child(toggle("t-squash", o.squash, "Squash", "s", () => { o.squash = !o.squash; }))
         .child(toggle("t-remove", o.remove, "Delete source branch", "d", () => { o.remove = !o.remove; }))
         .child(toggle("t-auto", o.auto, "When pipeline succeeds", "w", () => { o.auto = !o.auto; }))
-        .child(this.button(t, "b-merge-go", "Merge", "Enter", (cx) => this.merge(cx)))
+        .child(this.button(t, "b-merge-go", "Merge", "Enter", (cx) => this.merge(cx), true, t.ansi2))
         .child(this.button(t, "b-merge-no", "Cancel", "Esc", (cx) => { this.confirm = null; cx.notify(); }))))
       .when(this.confirm?.kind === "close", (el) => el.child(h_flex().gap(6).p(8).rounded(7).border_1().border_color(t.blocked ?? t.accent).items_center()
         .child(div().text_color(t.foreground).child(`Close ${m.references?.short ?? ""} without merging?`))
-        .child(this.button(t, "b-close-go", "Close", "Enter", (cx) => this.close(cx)))
+        .child(this.button(t, "b-close-go", "Close", "Enter", (cx) => this.close(cx), true, t.blocked ?? t.ansi1))
         .child(this.button(t, "b-close-no", "Cancel", "Esc", (cx) => { this.confirm = null; cx.notify(); }))))
       .child(div().pt(6).border_t(1).border_color(t.border).text_size(12.5).text_color(t.foreground)
         .child(m.description?.trim() ? TextView.markdown("ov-description", absoluteLinks(m.description, m.web_url)).selectable(true) : "(no description)"));
@@ -1141,8 +1172,8 @@ export default class GitlabMr extends View {
         .children(d.threads.map((x, i) => {
           const n = x.notes.find((y) => !y.system);
           return h_flex().id(`th-${i}`).flex_none().h(34).px(8).gap(8).items_center().rounded(6).cursor_pointer()
-            .when(i === at, (el) => el.bg(t.hover))
-            .hover((s) => s.bg(t.hover))
+            .when(i === at, (el) => el.bg(t.selected))
+            .when(i !== at, (el) => el.hover((s) => s.bg(t.hover)))
             .on_click((_e, cx) => { this.cur[4] = i; this.editing = null; this.handle.focus(); cx.notify(); })
             .child(div().w(14).flex_none().text_color(x.open ? t.blocked ?? t.accent : t.dim).child(x.open ? "●" : x.notes.some((y) => y.resolvable) ? "✓" : "·"))
             .child(div().w(100).flex_none().truncate().text_size(11.5).text_color(t.dim).child(n.author?.username ?? ""))
@@ -1159,8 +1190,10 @@ export default class GitlabMr extends View {
         .when(Boolean(ctx), (el) => el.child(v_flex().flex_none().p(6).rounded(6).bg(t.background).children(ctx.map((r) => this.diffLine(t, r, r.here)))))
         .children(th.notes.map((n) => n.system
           ? div().flex_none().text_size(11.5).text_color(t.dim).child(`${n.author?.username ?? ""} ${firstLine(n.body)}`)
-          : v_flex().flex_none().gap(2)
-            .child(div().text_size(11.5).text_color(t.dim).child(`${n.author?.name ?? ""} (${n.author?.username ?? ""}) · ${ago(n.created_at, now)}`))
+          : v_flex().flex_none().gap(4).p(10).rounded(8).border_1().border_color(t.border).bg(t.raised)
+            .child(h_flex().gap(6).items_center()
+              .child(div().text_size(12).font_semibold().text_color(t.foreground).child(n.author?.name ?? ""))
+              .child(div().text_size(11.5).text_color(t.dim).child(`${n.author?.username ?? ""} · ${ago(n.created_at, now)}`)))
             .child(div().text_size(12.5).text_color(t.foreground).child(TextView.markdown(`note-${n.id}`, absoluteLinks(n.body, d.mr.web_url)).selectable(true))))))
       .when(this.editing === th.id, (el) => el.child(this.renderEditor(t, th.id, `Reply to ${people[0]?.author?.username ?? "the thread"}`)));
   }

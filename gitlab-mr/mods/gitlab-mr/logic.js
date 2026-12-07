@@ -197,6 +197,16 @@ const MERGE_STATUS = {
 };
 export const mergeStatusText = (s) => (s ? MERGE_STATUS[s] ?? s : "");
 
+// How a merge status reads at a glance: go, stop, wait, or a step left to take.
+const STATUS_TONE = {
+  mergeable: "go",
+  conflict: "stop", need_rebase: "stop", blocked_status: "stop", merge_request_blocked: "stop", requested_changes: "stop",
+  security_policy_violations: "stop", locked_paths: "stop", locked_lfs_files: "stop",
+  ci_still_running: "wait", checking: "wait", unchecked: "wait", approvals_syncing: "wait", preparing: "wait",
+  draft_status: "quiet", not_open: "quiet",
+};
+export const statusTone = (s) => STATUS_TONE[s] ?? "todo";
+
 // GitLab writes uploads and in-project links relative to the project ("/uploads/…", "/-/…") and other links relative to the host.
 // They're made absolute from the MR's web_url, so a link opens and an image can load outside GitLab's own pages.
 // Only what renders as a link or an image changes: fenced code blocks and inline code are quoted text and stay as written.
@@ -283,5 +293,7 @@ export function allPage(src, page, per) {
   const { merged, need } = mergeWindow(src, page * per + 1);
   if (need.length) return { need };
   const at = page > 1 && merged.length <= (page - 1) * per ? Math.max(1, Math.ceil(merged.length / per)) : page;
-  return { need, page: at, rows: merged.slice((at - 1) * per, at * per), next: merged.length > at * per, prev: at > 1 };
+  // Both lists read to the end: the count is exact, not the two totals added.
+  const total = Object.values(src).every((x) => x.done) ? merged.length : null;
+  return { need, page: at, rows: merged.slice((at - 1) * per, at * per), next: merged.length > at * per, prev: at > 1, total };
 }

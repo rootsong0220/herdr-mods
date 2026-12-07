@@ -1,6 +1,6 @@
 // node gitlab-mr/logic.test.mjs
 import assert from "node:assert/strict";
-import { mergeLists, filterMrs, remotePath, sortThreads, diffRows, countLines, contextOf, outdated, logTail, stagesOf, classify, apiMessage, cleanHost, withHost, stateOf, mergeStatusText, absoluteLinks, splitResponse, pageInfo, mergeWindow, allPage } from "./mods/gitlab-mr/logic.js";
+import { mergeLists, filterMrs, remotePath, sortThreads, diffRows, countLines, contextOf, outdated, logTail, stagesOf, classify, apiMessage, cleanHost, withHost, stateOf, mergeStatusText, absoluteLinks, splitResponse, pageInfo, mergeWindow, allPage, statusTone } from "./mods/gitlab-mr/logic.js";
 
 const mr = (id, updated, full, extra = {}) => ({ id, updated_at: updated, references: { full }, title: `t${id}`, source_branch: "b", author: { username: "u" }, ...extra });
 const both = mergeLists([mr(1, "2026-01-01", "g/a!1"), mr(2, "2026-01-03", "g/b!2")], [mr(2, "2026-01-03", "g/b!2"), mr(3, "2026-01-02", "g/a!3")]);
@@ -159,4 +159,7 @@ pg = allPage({ review: { rows: [at(1, 9), at(2, 8), at(3, 7)], done: true }, min
 assert.deepEqual([pg.page, pg.rows.map((x) => x.id), pg.next, pg.prev], [2, [3], false, true], "page 5 of 3 rows is page 2");
 pg = allPage({ review: { rows: [], done: true }, mine: { rows: [], done: true } }, 3, 2);
 assert.deepEqual([pg.page, pg.rows, pg.prev], [1, [], false], "nothing at all: page 1");
+assert.equal(allPage({ review: { rows: [at(1, 9), at(2, 8)], done: true }, mine: { rows: [at(1, 9)], done: true } }, 1, 2).total, 2, "both read: the exact count");
+assert.equal(allPage({ review: { rows: [at(1, 9), at(2, 8), at(3, 7), at(5, 6)], done: false }, mine: { rows: [at(4, 1)], done: true } }, 1, 2).total, null, "not read to the end: no count");
+assert.deepEqual(["mergeable", "conflict", "checking", "draft_status", "not_approved", undefined].map(statusTone), ["go", "stop", "wait", "quiet", "todo", "todo"]);
 console.log("ok");
