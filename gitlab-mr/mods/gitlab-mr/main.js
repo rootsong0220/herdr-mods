@@ -8,7 +8,7 @@ import { v_flex, h_flex, InputState, Input, TextareaState, Textarea, ScrollHandl
 import { appHome, checking, closeOverlay, exec, focused, home, props, readTextFile, run, settings, theme, window, writeTextFile } from "herdr";
 import { exists } from "fs/promises";
 import { createHash } from "crypto";
-import { mergeLists, filterMrs, refPath, remotePath, sortThreads, diffRows, countLines, contextOf, outdated, logTail, stagesOf, classify, ago, cleanHost, withHost, stateOf, mergeStatusText, absoluteLinks } from "./logic.js";
+import { mergeLists, filterMrs, refPath, remotePath, sortThreads, diffRows, countLines, contextOf, outdated, logTail, stagesOf, classify, ago, cleanHost, withHost, stateOf, mergeStatusText, absoluteLinks, splitResponse, pageInfo, allPage } from "./logic.js";
 
 const TABS = ["Overview", "Pipeline", "Commits", "Changes", "Discussions"];
 const ROW = 44;
@@ -17,6 +17,9 @@ const BODY = 470;
 const WIDE = 900;
 // The list's state choice: GitLab's state value, its button, and the word for an empty list.
 const STATES = [["opened", "Open", "open"], ["merged", "Merged", "merged"], ["closed", "Closed", "closed"]];
+// Every state reads one of these, a page at a time. All merges the other two (see readAll).
+const SCOPES = [["all", "All"], ["mine", "Mine"], ["review", "Review requested"]];
+const PAGE = 50;
 const LIST_W = 340;
 const THREAD_ROWS = 5;
 const TRACE_LINES = 200;
@@ -33,8 +36,10 @@ const firstLine = (s) => (s ?? "").split("\n").find((l) => l.trim())?.trim() ?? 
 // One `glab api` call. Strings go as -f (sent verbatim, a leading @ included), booleans as -F (typed).
 // A read names the shape it needs (`want`: "array" or "object"); anything else, an empty body included, is an error.
 // Only a write may succeed with an empty body.
-async function glab(host, endpoint, { method, fields, raw, want } = {}) {
+// include: also GitLab's response headers, as `headers` (lowercased names), from `glab api -i`.
+async function glab(host, endpoint, { method, fields, raw, want, include } = {}) {
   const args = ["api"];
+  if (include) args.push("-i");
   // glab 1.116 refuses host:port in --hostname but takes it from GITLAB_HOST. exec has no env option, so env sets it;
   // Windows has no env and keeps --hostname (no port there).
   const viaEnv = host && window()?.platform !== "windows";
@@ -43,14 +48,16 @@ async function glab(host, endpoint, { method, fields, raw, want } = {}) {
   for (const [k, v] of Object.entries(fields ?? {})) args.push(typeof v === "string" ? "-f" : "-F", `${k}=${v}`);
   args.push(endpoint);
   let rejected = null;
-  const r = await (viaEnv ? exec("env", [`GITLAB_HOST=${host}`, "glab", ...args], { timeout: TIMEOUT_MS }) : exec("glab", args, { timeout: TIMEOUT_MS })).catch((e) => { rejected = e; return null; });
+  const out = await (viaEnv ? exec("env", [`GITLAB_HOST=${host}`, "glab", ...args], { timeout: TIMEOUT_MS }) : exec("glab", args, { timeout: TIMEOUT_MS })).catch((e) => { rejected = e; return null; });
+  const split = include && out ? splitResponse(out.stdout) : null;
+  const r = split ? { ...out, stdout: split.body } : out;
   if (!r || r.code !== 0) return { error: classify(r, rejected) };
   if (raw) return { data: r.stdout };
   if (!r.stdout.trim()) return method ? { data: {} } : { error: { kind: "other", message: "GitLab sent an empty response" } };
   const data = json(r.stdout);
   if (data === null) return { error: { kind: "other", message: "GitLab sent a response that isn't JSON" } };
   const ok = want === "array" ? Array.isArray(data) : want === "object" ? data !== null && typeof data === "object" && !Array.isArray(data) : true;
-  return ok ? { data } : { error: { kind: "other", message: `GitLab sent ${Array.isArray(data) ? "a list" : typeof data} where ${want === "array" ? "a list" : "an object"} was expected` } };
+  return ok ? { data, headers: split?.headers ?? null } : { error: { kind: "other", message: `GitLab sent ${Array.isArray(data) ? "a list" : typeof data} where ${want === "array" ? "a list" : "an object"} was expected` } };
 }
 
 // GitLab anchors a file in a web diff (an MR's or a commit's) by the SHA-1 of its path.
@@ -100,10 +107,17 @@ export default class GitlabMr extends View {
     this.listSeq = 0;
     this.detailSeq = 0;
     this.filter = "";
+    // query: the search words the next read sends; shownQuery: the ones the rows on screen came back for.
+    this.query = "";
+    this.shownQuery = "";
     this.at = 0;
     this.repo = null;
     this.repoNote = null;
     this.state = "opened";
+    this.scope = "all";
+    this.page = 1;
+    this.paging = null;
+    this.loading = false;
     // The MR last opened, found again in the list when you come back to it.
     this.pickedId = null;
     this.mr = null;
@@ -114,7 +128,22 @@ export default class GitlabMr extends View {
     this.bodyScroll = ScrollHandle.new();
     this.threadScroll = ScrollHandle.new();
     this.input = InputState.new({ placeholder: "Filter by project, title, branch or author…" });
-    this.input.on("change", (_e, cx) => { this.filter = this.input.value(); this.at = 0; this.scroll.scroll_to_item(0); cx.notify(); });
+    this.input.on("change", (_e, cx) => {
+      // A value set by the mod itself (cleared on a host switch) isn't typing.
+      if (this.input.value() === this.filter) return;
+      this.filter = this.input.value();
+      this.at = 0;
+      this.scroll.scroll_to_item(0);
+      // GitLab searches (title and description), once typing stops. Until then the rows shown answer the old words:
+      // they can't be opened, the page can't turn, and a read still on its way is dropped.
+      this.searchTask?.cancel();
+      this.listSeq++;
+      this.query = this.filter.trim();
+      this.page = 1;
+      this.loading = true;
+      this.searchTask = cx.timer.after(400, (cx) => this.requery(cx, () => {}));
+      cx.notify();
+    });
     this.input.on("submit", (_e, cx) => this.openMr(this.rows()[this.at], cx));
     this.input.on("focus", () => { this.filterFocused = true; });
     this.input.on("blur", () => { this.filterFocused = false; });
@@ -144,28 +173,125 @@ export default class GitlabMr extends View {
   api(endpoint, opts) { return glab(this.cfg.host, endpoint, opts); }
 
   // Only the latest of overlapping loads lands: an older one could bring back an MR a later write closed.
-  async loadList(cx) {
+  // Every read that is still the latest ends with `loading` off, whether it worked or not.
+  // Every read that is still the latest ends with `loading` off, whether it worked or not.
+  // keep: a page turn, which reuses All's rows already read; any other read starts All over.
+  async loadList(cx, keep = false) {
     const seq = ++this.listSeq;
     this.listError = null;
+    this.loading = true;
+    // A failed read leaves the last page that came back on screen, with its Prev and Next: only the error is new,
+    // and the next Prev, Next or reload start from that page and its search words.
+    const fail = (error) => {
+      this.loading = false;
+      this.listError = error;
+      this.list ??= [];
+      if (this.paging) { this.page = this.paging.page; this.query = this.shownQuery; }
+      this.settleFocus();
+      cx.notify();
+    };
     const me = await this.api("user", { want: "object" });
     if (seq !== this.listSeq) return;
-    if (me.error) { this.listError = me.error; this.list = []; this.settleFocus(); return cx.notify(); }
+    if (me.error) return fail(me.error);
     this.me = me.data;
-    const q = this.state === "opened" ? "state=opened&per_page=100" : `state=${this.state}&per_page=50&order_by=updated_at&sort=desc`;
-    const [review, mine] = await Promise.all([
-      this.api(`merge_requests?scope=all&${q}&reviewer_username=${enc(this.me.username)}`, { want: "array" }),
-      this.api(`merge_requests?scope=created_by_me&${q}`, { want: "array" }),
-    ]);
+    let page = this.page;
+    const search = this.query;
+    const q = `state=${this.state}&per_page=${PAGE}&order_by=updated_at&sort=desc${search ? `&search=${enc(search)}` : ""}`;
+    const query = { review: `merge_requests?scope=all&reviewer_username=${enc(this.me.username)}&${q}`, mine: `merge_requests?scope=created_by_me&${q}` };
+    cx.notify();
+    const one = (page) => this.api(`${query[this.scope]}&page=${page}`, { want: "array", include: true });
+    let r = this.scope === "all" ? await this.readAll(query, page, keep, seq) : await one(page);
     if (seq !== this.listSeq) return;
-    // An error the login box can fix comes first: it's the one that has something to offer.
-    this.listError = [review.error, mine.error].find((e) => FIXABLE.has(e?.kind)) ?? review.error ?? mine.error ?? null;
-    this.list = mergeLists(review.data, mine.data);
+    // Fewer rows than before (a reload, a merge): a page past the end shows the last page there is.
+    // shortcut: past 10,000 rows GitLab sends no X-Total-Pages and the empty page stays, until that matters.
+    const last = this.scope === "all" || r.error || r.data.length || page === 1 ? null : pageInfo(r.headers, page, 0, PAGE).pages;
+    if (last !== null && last < page) {
+      page = Math.max(1, last);
+      r = await one(page);
+      if (seq !== this.listSeq) return;
+    }
+    if (r.error) return fail(r.error);
+    this.loading = false;
+    this.shownQuery = search;
+    if (this.scope === "all") {
+      this.list = r.rows;
+      this.paging = r.paging;
+      this.page = r.paging.page;
+    } else {
+      this.page = page;
+      this.list = this.scope === "review" ? mergeLists(r.data, null) : mergeLists(null, r.data);
+      this.paging = pageInfo(r.headers, page, r.data.length, PAGE);
+    }
     this.findPicked();
     this.settleFocus();
     cx.notify();
   }
 
-  rows() { return filterMrs(this.list ?? [], this.filter, this.repo); }
+  // Page `page` of All: the review-requested and mine queries read a page at a time, only as far as allPage
+  // needs, into a buffer kept across page turns (`keep`) for the same host and query. The total is an upper bound:
+  // an MR can be in both.
+  async readAll(query, page, keep, seq) {
+    const sig = JSON.stringify([this.cfg.host, query]);
+    if (!keep || this.allBuf?.sig !== sig) {
+      const fresh = () => ({ rows: [], next: 1, done: false, total: null });
+      this.allBuf = { sig, src: { review: fresh(), mine: fresh() } };
+    }
+    const src = this.allBuf.src;
+    for (;;) {
+      if (seq !== this.listSeq) return {};
+      const got = allPage(src, page, PAGE);
+      const need = got.need;
+      if (!need.length) {
+        const totals = [src.review.total, src.mine.total];
+        return { rows: got.rows, paging: { page: got.page, total: null, pages: null, upTo: totals.includes(null) ? null : totals[0] + totals[1], next: got.next, prev: got.prev } };
+      }
+      const read = await Promise.all(need.map((k) => this.api(`${query[k]}&page=${src[k].next}`, { want: "array", include: true })));
+      const errors = read.map((g) => g.error).filter(Boolean);
+      // An error the login box can fix comes first: it's the one that has something to offer.
+      if (errors.length) return { error: errors.find((e) => FIXABLE.has(e.kind)) ?? errors[0] };
+      need.forEach((k, i) => {
+        const s = src[k];
+        const info = pageInfo(read[i].headers, s.next, read[i].data.length, PAGE);
+        s.rows.push(...read[i].data);
+        s.total ??= info.total;
+        s.done = !info.next || !read[i].data.length;
+        s.next++;
+      });
+    }
+  }
+
+  // r and Reload: the page and search on screen again, or, after a search that failed, the new words from page 1.
+  reloadList(cx) {
+    if (this.filter.trim() !== this.query) { this.query = this.filter.trim(); this.page = 1; }
+    cx.spawn(async (cx) => this.loadList(cx));
+  }
+
+  // The rows come back already searched by GitLab: the filter's words aren't applied again, only Ctrl+R's repo.
+  rows() { return filterMrs(this.list ?? [], "", this.repo); }
+
+  // A new read of the list after change(): the read on its way is dropped, and the list starts at the top.
+  requery(cx, change, keep = false) {
+    this.searchTask?.cancel();
+    this.listSeq++;
+    this.loading = true;
+    change();
+    this.at = 0;
+    this.scroll.scroll_to_item(0);
+    cx.notify();
+    cx.spawn(async (cx) => this.loadList(cx, keep));
+  }
+
+  // From the page on screen, once: `loading` goes on at the press, so a second press waits for this page.
+  turnPage(cx, by) {
+    const p = this.paging;
+    if (this.loading || !p || (by > 0 ? !p.next : !p.prev)) return;
+    this.requery(cx, () => { this.page = p.page + by; }, true);
+  }
+
+  setScope(cx, scope) {
+    if (scope === this.scope) return;
+    this.requery(cx, () => { this.scope = scope; this.page = 1; this.list = null; this.paging = null; this.pickedId = null; });
+  }
 
   // The MR you opened, selected and scrolled to in the list as it is now. By host and id: hovering moves `at`, and a reload reorders.
   findPicked() {
@@ -176,13 +302,17 @@ export default class GitlabMr extends View {
 
   setState(cx, state) {
     if (state === this.state) return;
-    // A read for the old state still on its way must not land in the new one.
+    // A read for the old state still on its way must not land in the new one, nor a search typed for it.
+    this.searchTask?.cancel();
     this.listSeq++;
     this.state = state;
     this.list = null;
     this.listError = null;
     this.at = 0;
     this.pickedId = null;
+    this.page = 1;
+    this.paging = null;
+    this.loading = true;
     cx.notify();
     cx.spawn(async (cx) => this.loadList(cx));
   }
@@ -236,8 +366,17 @@ export default class GitlabMr extends View {
     this.dirty = false;
     this.me = null;
     this.list = [];
+    this.loading = false;
     this.listError = error;
     this.at = 0;
+    // Words typed for the old host aren't sent to the new one, and its pages don't apply there.
+    this.searchTask?.cancel();
+    this.filter = "";
+    this.query = "";
+    this.shownQuery = "";
+    this.input.set_value("");
+    this.page = 1;
+    this.paging = null;
   }
 
   // gitlab_host into herdr-mods.json, other mods' keys left as they are. A file changed meanwhile, unreadable or not JSON is not written: the reason comes back.
@@ -269,7 +408,8 @@ export default class GitlabMr extends View {
   base(mr = this.mr) { return `projects/${mr.project_id}/merge_requests/${mr.iid}`; }
 
   openMr(mr, cx) {
-    if (!mr) return;
+    // Rows on screen while a new page or search is read answer the old one.
+    if (!mr || this.loading) return;
     this.mr = mr;
     this.pickedId = this.mrKey(mr);
     this.d = null;
@@ -552,12 +692,19 @@ export default class GitlabMr extends View {
     // Side by side, the filter and the list's host field keep the list's keys while an MR is open.
     if (!this.mr || (this.wide() && (this.filterFocused || this.hostFocused))) {
       if (ctrl && k === "r") { cx.stop_propagation(); return void cx.spawn(async (cx) => this.toggleRepo(cx)); }
+      // Not letters, which the filter takes: PageUp/PageDown and Ctrl+Shift+S are free in Herdr's keys.
+      if (k === "pageup" || k === "pagedown") { cx.stop_propagation(); return this.turnPage(cx, k === "pagedown" ? 1 : -1); }
+      if (ctrl && e.modifiers.shift && k.toLowerCase() === "s") {
+        cx.stop_propagation();
+        const i = SCOPES.findIndex(([v]) => v === this.scope);
+        return this.setScope(cx, SCOPES[(i + 1) % SCOPES.length][0]);
+      }
       const rows = this.rows();
       // Only with the keyboard on the popup itself: in the filter these are letters.
       if (this.handle.is_focused()) {
         if ((this.loginShown(true) && k === "l") || (k === "r" && (this.loginShown(true) || !this.popup))) {
           cx.stop_propagation();
-          return k === "l" ? this.login(cx) : void cx.spawn(async (cx) => this.loadList(cx));
+          return k === "l" ? this.login(cx) : this.reloadList(cx);
         }
         if (k === "enter" && rows.length) { cx.stop_propagation(); return this.openMr(rows[this.at], cx); }
       }
@@ -576,7 +723,7 @@ export default class GitlabMr extends View {
       // The MR is still loading: side by side, the list's login box beside it still takes l and r.
       if (this.wide() && this.handle.is_focused() && this.loginShown(true) && (k === "l" || k === "r")) {
         cx.stop_propagation();
-        return k === "l" ? this.login(cx) : void cx.spawn(async (cx) => this.loadList(cx));
+        return k === "l" ? this.login(cx) : this.reloadList(cx);
       }
       return;
     }
@@ -587,7 +734,7 @@ export default class GitlabMr extends View {
     if (k === "r" && !this.confirm) {
       this.msg = null;
       this.banner = null;
-      if (this.wide()) cx.spawn(async (cx) => this.loadList(cx));
+      if (this.wide()) this.reloadList(cx);
       return void cx.spawn(async (cx) => this.loadDetail(cx));
     }
     if (k === "l" && (this.loginShown() || (this.wide() && this.loginShown(true)))) return this.login(cx);
@@ -697,23 +844,36 @@ export default class GitlabMr extends View {
     const rows = this.rows();
     this.at = Math.min(this.at, Math.max(0, rows.length - 1));
     const now = Date.now();
+    const word = STATES.find(([s]) => s === this.state)[2];
+    const p = this.paging;
     const empty = this.list === null ? "Loading…"
-      : this.list.length === 0 ? `No ${STATES.find(([s]) => s === this.state)[2]} merge requests where you're a reviewer or the author`
+      : this.list.length === 0 && this.shownQuery ? `No ${word} merge requests match "${this.shownQuery}"`
+      : this.list.length === 0 ? `No ${word} merge requests ${{ all: "where you're a reviewer or the author", mine: "you opened", review: "where you're a reviewer" }[this.scope]}`
       : this.repo ? `No merge request matches in ${this.repo}` : "No merge request matches";
+    // GitLab's total for the scope and search (for All, an upper bound), not the rows on this page.
+    const total = !p ? "" : p.total !== null ? p.total.toLocaleString() : p.upTo != null ? `up to ${p.upTo.toLocaleString()}` : "";
+    const where = !p ? "" : `page ${p.page}${p.pages === null ? "" : `/${p.pages}`}`;
+    const count = !this.list ? "" : !p ? `  (${this.list.length})` : `  (${total ? `${total} · ` : ""}${where})`;
+    const seg = (id, items, cur, set) => h_flex().gap(4).children(items.map(([v, label]) => h_flex().id(`${id}-${v}`).h(24).px(10).items_center().rounded(6).cursor_pointer()
+      .when(v === cur, (el) => el.bg(t.hover))
+      .hover((st) => st.bg(t.hover))
+      .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+      .on_click((_e, cx) => { cx.stop_propagation(); set(cx, v); })
+      .child(div().text_size(12).text_color(v === cur ? t.foreground : t.dim).child(label))));
     return [
       h_flex().gap(8).items_center()
-        .child(div().text_size(15).font_semibold().text_color(t.foreground).child(`Merge requests${this.list ? `  (${this.list.length})` : ""}`))
+        .child(div().text_size(15).font_semibold().text_color(t.foreground).child(`Merge requests${count}`))
+        .when(this.loading && this.list !== null, (el) => el.child(div().text_size(11.5).text_color(t.dim).child(this.filter.trim() ? "Searching GitLab…" : "Loading…")))
         .when(Boolean(this.repo), (el) => el.child(div().px(6).rounded(5).bg(t.hover).text_size(11.5).text_color(t.foreground).child(this.repo)))
         // A panel stays open: reading again is a button, and r once the keyboard is off the filter.
-        .when(!this.popup, (el) => el.child(div().flex_1()).child(this.button(t, "b-reload", "Reload", "r", (cx) => cx.spawn(async (cx) => this.loadList(cx))))),
-      h_flex().gap(4).children(STATES.map(([s, label]) => h_flex().id(`state-${s}`).h(24).px(10).items_center().rounded(6).cursor_pointer()
-        .when(s === this.state, (el) => el.bg(t.hover))
-        .hover((st) => st.bg(t.hover))
-        .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
-        .on_click((_e, cx) => { cx.stop_propagation(); this.setState(cx, s); })
-        .child(div().text_size(12).text_color(s === this.state ? t.foreground : t.dim).child(label)))),
+        .when(!this.popup, (el) => el.child(div().flex_1()).child(this.button(t, "b-reload", "Reload", "r", (cx) => this.reloadList(cx)))),
+      h_flex().gap(12).flex_wrap().items_center()
+        .child(seg("state", STATES, this.state, (cx, v) => this.setState(cx, v)))
+        .child(seg("scope", SCOPES, this.scope, (cx, v) => this.setScope(cx, v))),
       h_flex().h(36).flex_none().px(10).items_center().rounded(9).border_1().border_color(t.accent).bg(t.background)
         .child(Input.new(this.input).flex_1().h_full().text_size(12.8).text_color(t.foreground)),
+      ...(this.listError && this.paging && this.filter.trim() !== this.query
+        ? [div().text_size(11.5).text_color(t.dim).child(`The search for "${this.filter.trim()}" failed: still showing the earlier results. r tries it again.`)] : []),
       ...(this.listError ? [this.problem(t, this.listError, true)] : []),
       ...(this.repoNote ? [div().text_size(11.5).text_color(t.blocked ?? t.dim).child(this.repoNote)] : []),
       ...(this.hostNote ? [div().text_size(11.5).text_color(t.blocked ?? t.foreground).child(this.hostNote)] : []),
@@ -730,11 +890,16 @@ export default class GitlabMr extends View {
               .child(h_flex().gap(6).items_center().child(this.badge(t, mr)).child(div().flex_1().min_w(0).truncate().text_color(t.foreground).child(mr.title)))
               .child(div().truncate().text_size(11).text_color(t.dim).child([
                 mr.references?.full, `${mr.source_branch} → ${mr.target_branch}`, mr.author?.username,
-                mr.why.includes("review") ? "review requested" : "", ago(mr.updated_at, now),
+                // Only All mixes the two; in Review requested every row is one.
+                this.scope === "all" && mr.why.includes("review") ? "review requested" : "", ago(mr.updated_at, now),
               ].filter(Boolean).join(" · "))))
             .child(div().flex_none().text_size(11).text_color(mr.detailed_merge_status === "mergeable" ? t.ansi2 : t.dim).child(mr.state === "opened" ? mergeStatusText(mr.detailed_merge_status) : ""))))]),
+      ...(p && (p.prev || p.next) ? [h_flex().gap(10).items_center().justify_center()
+        .child(this.button(t, "b-prev", "‹ Prev", "PgUp", (cx) => this.turnPage(cx, -1), p.prev && !this.loading))
+        .child(div().text_size(11.5).text_color(t.dim).child(`page ${p.page}${p.pages === null ? "" : ` / ${p.pages}`}${total ? ` (${total})` : ""}`))
+        .child(this.button(t, "b-next", "Next ›", "PgDn", (cx) => this.turnPage(cx, 1), p.next && !this.loading))] : []),
       div().text_size(11).text_color(t.dim).child((this.loginShown(true) ? `l log in · r try again${rows.length ? " · ↑↓ move · Enter open" : ""}`
-        : `↑↓ move · Enter open · Ctrl+[ Ctrl+] Open/Merged/Closed · Ctrl+R ${this.repo ? "all repos" : "only the focused pane's repo"}`) + (this.popup ? " · Esc close" : "")),
+        : `↑↓ move · Enter open · PgUp PgDn page · Ctrl+Shift+S All/Mine/Review requested · Ctrl+[ Ctrl+] Open/Merged/Closed · Ctrl+R ${this.repo ? "all repos" : "only the focused pane's repo"}`) + (this.popup ? " · Esc close" : "")),
     ];
   }
 

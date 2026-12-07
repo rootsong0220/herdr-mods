@@ -1,6 +1,6 @@
 // node gitlab-mr/logic.test.mjs
 import assert from "node:assert/strict";
-import { mergeLists, filterMrs, remotePath, sortThreads, diffRows, countLines, contextOf, outdated, logTail, stagesOf, classify, apiMessage, cleanHost, withHost, stateOf, mergeStatusText, absoluteLinks } from "./mods/gitlab-mr/logic.js";
+import { mergeLists, filterMrs, remotePath, sortThreads, diffRows, countLines, contextOf, outdated, logTail, stagesOf, classify, apiMessage, cleanHost, withHost, stateOf, mergeStatusText, absoluteLinks, splitResponse, pageInfo, mergeWindow, allPage } from "./mods/gitlab-mr/logic.js";
 
 const mr = (id, updated, full, extra = {}) => ({ id, updated_at: updated, references: { full }, title: `t${id}`, source_branch: "b", author: { username: "u" }, ...extra });
 const both = mergeLists([mr(1, "2026-01-01", "g/a!1"), mr(2, "2026-01-03", "g/b!2")], [mr(2, "2026-01-03", "g/b!2"), mr(3, "2026-01-02", "g/a!3")]);
@@ -114,4 +114,49 @@ assert.equal(absoluteLinks("~~~~\n[x](/uploads/y)\n~~~\nstill code\n~~~~\n", W),
 assert.equal(absoluteLinks('use `<img src="/uploads/e.png">` or ``[a](/uploads/b)`` then [c](/uploads/c)', W),
   'use `<img src="/uploads/e.png">` or ``[a](/uploads/b)`` then [c](https://git.example.com/group/sub/proj/uploads/c)', "inline code stays");
 assert.equal(absoluteLinks("[`x`](/uploads/x)", W), "[`x`](https://git.example.com/group/sub/proj/uploads/x)", "code inside the link text");
+const raw = 'HTTP/1.1 200 OK\nContent-Type: application/json\r\nLink: <x>; rel="next"\nX-Next-Page: 3\r\nX-Page: 2\r\nX-Total: 3657\r\nX-Total-Pages: 1829\r\n\r\n[{"id":1}]';
+const sp = splitResponse(raw);
+assert.equal(sp.body, '[{"id":1}]');
+assert.equal(sp.headers["x-total"], "3657");
+assert.equal(sp.headers["link"], '<x>; rel="next"', "a value with colons and a bare LF line");
+assert.deepEqual(splitResponse('[{"id":1}]'), { headers: null, body: '[{"id":1}]' }, "no status line: all body");
+assert.deepEqual(splitResponse("HTTP/1.1 404 Not Found\r\nX-A: 1\r\n\r\n{\"message\":\"404 Project Not Found\"}").body, '{"message":"404 Project Not Found"}');
+assert.equal(splitResponse("HTTP/1.1 204 No Content\r\nX-A: 1").body, "", "headers only");
+assert.deepEqual(pageInfo(sp.headers, 2, 50, 50), { page: 2, total: 3657, pages: 1829, next: true, prev: true });
+assert.deepEqual(pageInfo({ "x-next-page": "", "x-total": "29", "x-total-pages": "1" }, 1, 29, 50), { page: 1, total: 29, pages: 1, next: false, prev: false });
+assert.deepEqual(pageInfo({ "x-next-page": "4" }, 3, 50, 50), { page: 3, total: null, pages: null, next: true, prev: true }, "no totals past 10,000 rows");
+assert.deepEqual(pageInfo(null, 1, 50, 50), { page: 1, total: null, pages: null, next: true, prev: false }, "no headers: a full page may have a next");
+assert.equal(pageInfo(null, 2, 12, 50).next, false);
+const at = (id, t) => ({ id, updated_at: `2026-12-0${t}T00:00:00Z` });
+// review: 9 7 5 | mine: 8 6 (both maybe more)
+let w = mergeWindow({ review: { rows: [at(1, 9), at(2, 7), at(3, 5)], done: false }, mine: { rows: [at(4, 8), at(5, 6)], done: false } }, 3);
+assert.deepEqual(w.merged.slice(0, 3).map((m) => m.id), [1, 4, 2]);
+assert.deepEqual(w.need, [], "both sources' last rows (5, 6) are older than the 3rd (7): settled");
+w = mergeWindow({ review: { rows: [at(1, 9), at(2, 7), at(3, 5)], done: false }, mine: { rows: [at(4, 8), at(5, 6)], done: false } }, 4);
+assert.deepEqual(w.need, ["mine"], "the 4th is 6, mine's last: an unread mine row could be as new");
+w = mergeWindow({ review: { rows: [at(1, 9)], done: true }, mine: { rows: [at(4, 8), at(5, 6)], done: false } }, 5);
+assert.deepEqual(w.need, ["mine"], "fewer than n rows: the source not done is read further");
+w = mergeWindow({ review: { rows: [at(1, 9)], done: true }, mine: { rows: [at(4, 8)], done: true } }, 50);
+assert.deepEqual([w.merged.length, w.need], [2, []], "both done: whatever there is");
+w = mergeWindow({ review: { rows: [at(1, 9), at(2, 7)], done: false }, mine: { rows: [at(1, 9), at(3, 7)], done: false } }, 2);
+assert.deepEqual(w.merged.map((m) => [m.id, m.why.join("+")]), [[1, "review+mine"], [2, "review"], [3, "mine"]], "one row per MR, both reasons");
+assert.deepEqual(w.need, ["review", "mine"], "the 2nd (7) ties both last rows: both read further");
+w = mergeWindow({ review: { rows: [], done: false }, mine: { rows: [at(4, 8)], done: true } }, 1);
+assert.deepEqual(w.need, ["review"], "a source not read yet is read");
+// The newest copy of an MR read in both lists wins; Next only with a row to show; past the end, the last page.
+let m = mergeLists([at(1, 1), at(2, 3)], [at(3, 2), at(1, 4)]);
+assert.deepEqual(m.map((x) => [x.id, x.updated_at.slice(8, 10), x.why.join("+")]), [[1, "04", "review+mine"], [2, "03", "review"], [3, "02", "mine"]], "mine's newer copy of 1 sorts it first");
+m = mergeLists([at(1, 4)], [at(1, 1)]);
+assert.equal(m[0].updated_at.slice(8, 10), "04", "review's newer copy is kept too");
+// 2 a page; review read to the end, mine still has rows unread: Next waits for a 5th unique row to settle.
+let pg = allPage({ review: { rows: [at(1, 9), at(2, 8), at(3, 7), at(4, 6)], done: true }, mine: { rows: [at(1, 4)], done: false } }, 2, 2);
+assert.deepEqual(pg, { need: ["mine"] }, "page 2 is settled, but not whether a 5th row exists");
+pg = allPage({ review: { rows: [at(1, 9), at(2, 8), at(3, 7), at(4, 6)], done: true }, mine: { rows: [at(5, 5), at(1, 4), at(2, 3)], done: true } }, 2, 2);
+assert.deepEqual([pg.page, pg.rows.map((x) => x.id), pg.next, pg.prev], [2, [3, 4], true, true], "5 unique rows: a 3rd page");
+pg = allPage({ review: { rows: [at(1, 9), at(2, 8), at(3, 7), at(4, 6)], done: true }, mine: { rows: [at(1, 4), at(2, 3)], done: true } }, 2, 2);
+assert.deepEqual([pg.page, pg.next], [2, false], "the rows left were all duplicates: no Next");
+pg = allPage({ review: { rows: [at(1, 9), at(2, 8), at(3, 7)], done: true }, mine: { rows: [], done: true } }, 5, 2);
+assert.deepEqual([pg.page, pg.rows.map((x) => x.id), pg.next, pg.prev], [2, [3], false, true], "page 5 of 3 rows is page 2");
+pg = allPage({ review: { rows: [], done: true }, mine: { rows: [], done: true } }, 3, 2);
+assert.deepEqual([pg.page, pg.rows, pg.prev], [1, [], false], "nothing at all: page 1");
 console.log("ok");

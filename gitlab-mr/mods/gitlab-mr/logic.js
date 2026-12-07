@@ -6,8 +6,11 @@ export function mergeLists(review, mine) {
   for (const [why, list] of [["review", review], ["mine", mine]]) {
     for (const mr of list ?? []) {
       const seen = byId.get(mr.id);
-      if (seen) seen.why.push(why);
-      else byId.set(mr.id, { ...mr, why: [why] });
+      // The two lists are read apart, so one can hold an older copy of the MR: the newest copy wins.
+      if (seen) {
+        seen.why.push(why);
+        if ((mr.updated_at ?? "") > (seen.updated_at ?? "")) byId.set(mr.id, { ...mr, why: seen.why });
+      } else byId.set(mr.id, { ...mr, why: [why] });
     }
   }
   return [...byId.values()].sort((a, b) => (b.updated_at ?? "").localeCompare(a.updated_at ?? ""));
@@ -228,4 +231,57 @@ export function absoluteLinks(md, webUrl) {
   }
   flush();
   return out.join("\n");
+}
+
+// `glab api -i` output: the status line, the headers, a blank line, the body. Header names come back lowercased.
+// Output without a status line is all body, with no headers.
+export function splitResponse(text) {
+  const s = text ?? "";
+  if (!/^HTTP\/\S+ \d{3}/.test(s)) return { headers: null, body: s };
+  const end = s.search(/\r?\n\r?\n/);
+  const head = end < 0 ? s : s.slice(0, end);
+  const body = end < 0 ? "" : s.slice(end).replace(/^\r?\n\r?\n/, "");
+  const headers = {};
+  for (const line of head.split(/\r?\n/).slice(1)) {
+    const i = line.indexOf(":");
+    if (i > 0) headers[line.slice(0, i).trim().toLowerCase()] = line.slice(i + 1).trim();
+  }
+  return { headers, body };
+}
+
+// Paging from GitLab's X-Total, X-Total-Pages and X-Next-Page. GitLab leaves the totals out past 10,000 rows;
+// without headers, a full page is taken to mean there may be another.
+export function pageInfo(headers, page, rows, perPage) {
+  const num = (v) => (/^\d+$/.test(v ?? "") ? Number(v) : null);
+  const total = num(headers?.["x-total"]);
+  const pages = num(headers?.["x-total-pages"]);
+  const next = headers && "x-next-page" in headers ? Boolean(headers["x-next-page"]) : pages !== null ? page < pages : rows >= perPage;
+  return { page, total, pages, next, prev: page > 1 };
+}
+
+// All = review requested OR mine, which GitLab can't ask in one query: both are read newest-first, a page at a time,
+// and merged. The first n merged rows are settled once no source still being read could put a row among them:
+// a source that isn't done is read further while its last row read isn't strictly older than the n-th merged row
+// (an unread row as old as that one could still sort before it). src: { review, mine }, each { rows, done }.
+// Returns the merged rows so far (one per MR) and the sources to read another page of; none means settled.
+export function mergeWindow(src, n) {
+  const merged = mergeLists(src.review?.rows, src.mine?.rows);
+  const nth = merged[n - 1];
+  const need = Object.keys(src).filter((k) => {
+    const s = src[k];
+    if (s.done) return false;
+    const last = s.rows[s.rows.length - 1];
+    return !nth || !last || (last.updated_at ?? "") >= (nth.updated_at ?? "");
+  });
+  return { merged, need };
+}
+
+// Page `page` of All, `per` rows a page, from the rows read so far: { need } while a list must be read further,
+// else the page's rows. One row past the page is settled too, so Next is on only when it would show a row (the
+// rows left unread may all be MRs already shown). A page past the end, with both lists read, becomes the last one.
+export function allPage(src, page, per) {
+  const { merged, need } = mergeWindow(src, page * per + 1);
+  if (need.length) return { need };
+  const at = page > 1 && merged.length <= (page - 1) * per ? Math.max(1, Math.ceil(merged.length / per)) : page;
+  return { need, page: at, rows: merged.slice((at - 1) * per, at * per), next: merged.length > at * per, prev: at > 1 };
 }
