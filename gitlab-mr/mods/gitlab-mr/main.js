@@ -4,17 +4,19 @@
 // resolve. Every call is `glab api`, so glab holds the login and the host.
 
 import { View, div } from "gpui-kit";
-import { v_flex, h_flex, InputState, Input, TextareaState, Textarea, ScrollHandle } from "gpui-base";
+import { v_flex, h_flex, InputState, Input, TextareaState, Textarea, ScrollHandle, TextView } from "gpui-base";
 import { appHome, checking, closeOverlay, exec, focused, home, props, readTextFile, run, settings, theme, window, writeTextFile } from "herdr";
 import { exists } from "fs/promises";
 import { createHash } from "crypto";
-import { mergeLists, filterMrs, refPath, remotePath, sortThreads, diffRows, countLines, contextOf, outdated, logTail, stagesOf, classify, ago, cleanHost, withHost, stateOf, mergeStatusText } from "./logic.js";
+import { mergeLists, filterMrs, refPath, remotePath, sortThreads, diffRows, countLines, contextOf, outdated, logTail, stagesOf, classify, ago, cleanHost, withHost, stateOf, mergeStatusText, absoluteLinks } from "./logic.js";
 
 const TABS = ["Overview", "Pipeline", "Commits", "Changes", "Discussions"];
 const ROW = 44;
 const LIST_ROWS = 9;
 const BODY = 470;
 const WIDE = 900;
+// The list's state choice: GitLab's state value, its button, and the word for an empty list.
+const STATES = [["opened", "Open", "open"], ["merged", "Merged", "merged"], ["closed", "Closed", "closed"]];
 const LIST_W = 340;
 const THREAD_ROWS = 5;
 const TRACE_LINES = 200;
@@ -50,6 +52,9 @@ async function glab(host, endpoint, { method, fields, raw, want } = {}) {
   const ok = want === "array" ? Array.isArray(data) : want === "object" ? data !== null && typeof data === "object" && !Array.isArray(data) : true;
   return ok ? { data } : { error: { kind: "other", message: `GitLab sent ${Array.isArray(data) ? "a list" : typeof data} where ${want === "array" ? "a list" : "an object"} was expected` } };
 }
+
+// GitLab anchors a file in a web diff (an MR's or a commit's) by the SHA-1 of its path.
+const anchor = (path) => createHash("sha1").update(path).digest("hex");
 
 const PROBLEM = {
   missing: "glab not found",
@@ -98,6 +103,9 @@ export default class GitlabMr extends View {
     this.at = 0;
     this.repo = null;
     this.repoNote = null;
+    this.state = "opened";
+    // The MR last opened, found again in the list when you come back to it.
+    this.pickedId = null;
     this.mr = null;
     this.drafts = new Map();
     // MR id → the label of the write running for it: one write per MR, and a reply that lands after you left doesn't touch another MR's screen.
@@ -143,19 +151,41 @@ export default class GitlabMr extends View {
     if (seq !== this.listSeq) return;
     if (me.error) { this.listError = me.error; this.list = []; this.settleFocus(); return cx.notify(); }
     this.me = me.data;
+    const q = this.state === "opened" ? "state=opened&per_page=100" : `state=${this.state}&per_page=50&order_by=updated_at&sort=desc`;
     const [review, mine] = await Promise.all([
-      this.api(`merge_requests?scope=all&state=opened&reviewer_username=${enc(this.me.username)}&per_page=100`, { want: "array" }),
-      this.api("merge_requests?scope=created_by_me&state=opened&per_page=100", { want: "array" }),
+      this.api(`merge_requests?scope=all&${q}&reviewer_username=${enc(this.me.username)}`, { want: "array" }),
+      this.api(`merge_requests?scope=created_by_me&${q}`, { want: "array" }),
     ]);
     if (seq !== this.listSeq) return;
     // An error the login box can fix comes first: it's the one that has something to offer.
     this.listError = [review.error, mine.error].find((e) => FIXABLE.has(e?.kind)) ?? review.error ?? mine.error ?? null;
     this.list = mergeLists(review.data, mine.data);
+    this.findPicked();
     this.settleFocus();
     cx.notify();
   }
 
   rows() { return filterMrs(this.list ?? [], this.filter, this.repo); }
+
+  // The MR you opened, selected and scrolled to in the list as it is now. By host and id: hovering moves `at`, and a reload reorders.
+  findPicked() {
+    const i = this.pickedId === null ? -1 : this.rows().findIndex((m) => this.mrKey(m) === this.pickedId);
+    if (i >= 0) this.at = i;
+    this.scroll.scroll_to_item(this.at);
+  }
+
+  setState(cx, state) {
+    if (state === this.state) return;
+    // A read for the old state still on its way must not land in the new one.
+    this.listSeq++;
+    this.state = state;
+    this.list = null;
+    this.listError = null;
+    this.at = 0;
+    this.pickedId = null;
+    cx.notify();
+    cx.spawn(async (cx) => this.loadList(cx));
+  }
 
   // Whether the screen shows the login box: any of the list's reads refused, or an MR that didn't load for it. l and r follow the same rule.
   // list: the list's box, which a wide panel shows beside an open MR.
@@ -241,6 +271,7 @@ export default class GitlabMr extends View {
   openMr(mr, cx) {
     if (!mr) return;
     this.mr = mr;
+    this.pickedId = this.mrKey(mr);
     this.d = null;
     this.tab = 0;
     this.cur = [0, 0, 0, 0, 0];
@@ -296,9 +327,11 @@ export default class GitlabMr extends View {
     this.banner = null;
     if (this.editing) { this.editing = null; this.handle.focus(); }
     else if (this.confirm) this.confirm = null;
-    else if (this.sub) this.sub = null;
+    else if (this.sub?.kind === "commit" && this.sub.file) { this.sub.file = null; this.bodyScroll.scroll_to_item(this.sub.at); }
+    else if (this.sub) { this.sub = null; this.bodyScroll.scroll_to_item(this.cur[this.tab]); }
     else if (this.mr) {
       this.mr = null;
+      this.findPicked();
       this.input.focus();
       if (this.dirty) { this.dirty = false; cx.spawn(async (cx) => this.loadList(cx)); }
     } else if (this.popup) return closeOverlay(props().overlay);
@@ -463,8 +496,31 @@ export default class GitlabMr extends View {
     this.act(cx, to ? "Resolve" : "Unresolve", `${this.base()}/discussions/${thread.id}`, { method: "PUT", fields: { resolved: to } }, to ? "Resolved" : "Reopened the thread");
   }
 
-  // GitLab anchors a file in the web diff by the SHA-1 of its path.
-  openFile(cx, file) { if (file) cx.open_url(`${this.d.mr.web_url}/diffs#${createHash("sha1").update(file.new_path).digest("hex")}`); }
+  openFile(cx, file) { if (file) cx.open_url(`${this.d.mr.web_url}/diffs#${anchor(file.new_path)}`); }
+
+  // A commit of the MR: its message and its own changed files, each with the diff screen Changes uses.
+  showCommit(cx, c) {
+    if (!c) return;
+    const sub = { kind: "commit", commit: c, files: null, error: null, at: 0, file: null };
+    const project = this.d.mr.project_id;
+    this.sub = sub;
+    this.bodyScroll.scroll_to_item(0);
+    cx.notify();
+    cx.spawn(async (cx) => {
+      // shortcut: one page of 100 files, as for the MR's own diffs.
+      const r = await this.api(`projects/${project}/repository/commits/${c.id}/diff?per_page=100`, { want: "array" });
+      if (this.sub !== sub) return;
+      sub.files = (r.data ?? []).map((f) => ({ ...f, ...countLines(f.diff) }));
+      sub.error = r.error;
+      cx.notify();
+    });
+  }
+
+  // In a commit: the commit's page, or the open file's place in it.
+  openCommit(cx) {
+    const { commit: c, file } = this.sub;
+    cx.open_url(file ? `${c.web_url}#${anchor(file.new_path)}` : c.web_url);
+  }
 
   async handOff() {
     const m = this.d?.mr ?? this.mr;
@@ -486,6 +542,13 @@ export default class GitlabMr extends View {
     if (k === "escape") { cx.stop_propagation(); return this.back(cx); }
     // Typing in a login box's host field, whichever side it's on: no shortcut, Ctrl+R included.
     if (this.hostFocused && (this.loginShown(true) || (this.mr && this.loginShown(false)))) return;
+    // Brackets, not letters: the filter takes letters, and Alt+digits pick spaces in Herdr. Wherever the list is on screen,
+    // but not in a reply box.
+    if (ctrl && (k === "[" || k === "]") && (!this.mr || this.wide()) && !this.editing) {
+      cx.stop_propagation();
+      const i = STATES.findIndex(([s]) => s === this.state);
+      return this.setState(cx, STATES[(i + (k === "]" ? 1 : STATES.length - 1)) % STATES.length][0]);
+    }
     // Side by side, the filter and the list's host field keep the list's keys while an MR is open.
     if (!this.mr || (this.wide() && (this.filterFocused || this.hostFocused))) {
       if (ctrl && k === "r") { cx.stop_propagation(); return void cx.spawn(async (cx) => this.toggleRepo(cx)); }
@@ -509,7 +572,14 @@ export default class GitlabMr extends View {
       // Everything else is typing.
       return;
     }
-    if (!this.d) return;
+    if (!this.d) {
+      // The MR is still loading: side by side, the list's login box beside it still takes l and r.
+      if (this.wide() && this.handle.is_focused() && this.loginShown(true) && (k === "l" || k === "r")) {
+        cx.stop_propagation();
+        return k === "l" ? this.login(cx) : void cx.spawn(async (cx) => this.loadList(cx));
+      }
+      return;
+    }
     cx.stop_propagation();
     if (k === "tab") { this.tab = (this.tab + (e.modifiers.shift ? TABS.length - 1 : 1)) % TABS.length; this.sub = null; this.confirm = null; this.bodyScroll.scroll_to_item(0); return cx.notify(); }
     if (k === "o" && !this.sub) return cx.open_url(this.d.mr.web_url);
@@ -527,6 +597,12 @@ export default class GitlabMr extends View {
       if (this.confirm.kind === "merge" && "sdw".includes(k)) { const f = { s: "squash", d: "remove", w: "auto" }[k]; o[f] = !o[f]; return cx.notify(); }
       return;
     }
+    const cs = this.sub?.kind === "commit" && !this.sub.file && this.sub.files?.length ? this.sub : null;
+    if ((k === "down" || k === "up") && cs) {
+      cs.at = (cs.at + (k === "down" ? 1 : cs.files.length - 1)) % cs.files.length;
+      this.bodyScroll.scroll_to_item(cs.at);
+      return cx.notify();
+    }
     const items = this.items();
     if ((k === "down" || k === "up") && items.length && !this.sub) {
       this.cur[this.tab] = (this.cur[this.tab] + (k === "down" ? 1 : items.length - 1)) % items.length;
@@ -542,7 +618,10 @@ export default class GitlabMr extends View {
       case "Overview:g": return void this.handOff();
       case "Pipeline:enter": return this.showLog(cx, it);
       case "Pipeline:t": return this.retry(cx, this.sub?.job ?? it);
-      case "Commits:enter": return it && cx.open_url(it.web_url);
+      case "Commits:enter":
+        if (cs) { cs.file = cs.files[cs.at]; this.bodyScroll.scroll_to_item(0); return cx.notify(); }
+        return this.sub ? undefined : this.showCommit(cx, it);
+      case "Commits:o": return this.sub?.kind === "commit" && this.openCommit(cx);
       case "Changes:enter": if (!it || this.sub) return; this.sub = { kind: "diff", file: it }; this.bodyScroll.scroll_to_item(0); return cx.notify();
       case "Changes:o": return this.openFile(cx, this.sub?.file ?? it);
       case "Discussions:enter": return it && this.edit(cx, it.id);
@@ -619,7 +698,7 @@ export default class GitlabMr extends View {
     this.at = Math.min(this.at, Math.max(0, rows.length - 1));
     const now = Date.now();
     const empty = this.list === null ? "Loading…"
-      : this.list.length === 0 ? "No open merge requests where you're a reviewer or the author"
+      : this.list.length === 0 ? `No ${STATES.find(([s]) => s === this.state)[2]} merge requests where you're a reviewer or the author`
       : this.repo ? `No merge request matches in ${this.repo}` : "No merge request matches";
     return [
       h_flex().gap(8).items_center()
@@ -627,6 +706,12 @@ export default class GitlabMr extends View {
         .when(Boolean(this.repo), (el) => el.child(div().px(6).rounded(5).bg(t.hover).text_size(11.5).text_color(t.foreground).child(this.repo)))
         // A panel stays open: reading again is a button, and r once the keyboard is off the filter.
         .when(!this.popup, (el) => el.child(div().flex_1()).child(this.button(t, "b-reload", "Reload", "r", (cx) => cx.spawn(async (cx) => this.loadList(cx))))),
+      h_flex().gap(4).children(STATES.map(([s, label]) => h_flex().id(`state-${s}`).h(24).px(10).items_center().rounded(6).cursor_pointer()
+        .when(s === this.state, (el) => el.bg(t.hover))
+        .hover((st) => st.bg(t.hover))
+        .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+        .on_click((_e, cx) => { cx.stop_propagation(); this.setState(cx, s); })
+        .child(div().text_size(12).text_color(s === this.state ? t.foreground : t.dim).child(label)))),
       h_flex().h(36).flex_none().px(10).items_center().rounded(9).border_1().border_color(t.accent).bg(t.background)
         .child(Input.new(this.input).flex_1().h_full().text_size(12.8).text_color(t.foreground)),
       ...(this.listError ? [this.problem(t, this.listError, true)] : []),
@@ -649,7 +734,7 @@ export default class GitlabMr extends View {
               ].filter(Boolean).join(" · "))))
             .child(div().flex_none().text_size(11).text_color(mr.detailed_merge_status === "mergeable" ? t.ansi2 : t.dim).child(mr.state === "opened" ? mergeStatusText(mr.detailed_merge_status) : ""))))]),
       div().text_size(11).text_color(t.dim).child((this.loginShown(true) ? `l log in · r try again${rows.length ? " · ↑↓ move · Enter open" : ""}`
-        : `↑↓ move · Enter open · Ctrl+R ${this.repo ? "all repos" : "only the focused pane's repo"}`) + (this.popup ? " · Esc close" : "")),
+        : `↑↓ move · Enter open · Ctrl+[ Ctrl+] Open/Merged/Closed · Ctrl+R ${this.repo ? "all repos" : "only the focused pane's repo"}`) + (this.popup ? " · Esc close" : "")),
     ];
   }
 
@@ -661,7 +746,7 @@ export default class GitlabMr extends View {
     const counts = d ? ["", d.pipe?.status ?? "none", d.commits.length, d.files.length, open ? `${open}/${d.threads.length}` : d.threads.length] : [];
     return [
       v_flex().gap(2)
-        .child(h_flex().gap(8).items_center().child(this.badge(t, mr)).child(div().flex_1().min_w(0).text_size(15).font_semibold().text_color(t.foreground).truncate().child(mr.title)))
+        .child(h_flex().gap(8).items_center().child(this.button(t, "b-back", "← Back", "Esc", (cx) => this.back(cx))).child(this.badge(t, mr)).child(div().flex_1().min_w(0).text_size(15).font_semibold().text_color(t.foreground).truncate().child(mr.title)))
         .child(div().text_size(11.5).text_color(t.dim).truncate().child([mr.references?.full, `${mr.source_branch} → ${mr.target_branch}`, mr.author?.username].filter(Boolean).join(" · "))),
       ...(this.banner?.id === this.mrKey() ? [this.renderBanner(t)] : []),
       h_flex().gap(4).children(TABS.map((name, i) => h_flex().id(`tab-${i}`).h(26).px(10).gap(6).items_center().rounded(6).cursor_pointer()
@@ -691,6 +776,7 @@ export default class GitlabMr extends View {
     const common = "Tab next tab · r refresh · o open in browser · Esc back";
     if (this.sub?.kind === "log") return `t retry · Esc back to jobs · ${common}`;
     if (this.sub?.kind === "diff") return "o open this file in the browser · Esc back to files";
+    if (this.sub?.kind === "commit") return this.sub.file ? "o open this file in the browser · Esc back to the commit" : "↑↓ file · Enter diff · o open the commit in the browser · Esc back to commits";
     return {
       Overview: `a approve · m merge · b rebase · c close · g hand to agent · ${common}`,
       Pipeline: `↑↓ job · Enter log · t retry · ${common}`,
@@ -705,13 +791,15 @@ export default class GitlabMr extends View {
   }
 
   // Rows the cursor moves over; hovering selects, as in the list.
-  rowsOf(t, id, items, row, h = 30) {
+  // at/pick: the cursor, the tab's by default. open: what a click on a row does, if anything.
+  rowsOf(t, id, items, row, { at = this.cur[this.tab], pick = (i) => { this.cur[this.tab] = i; }, open } = {}) {
     return v_flex().id(id).flex_1().min_h(0).overflow_y_scrollbar().track_scroll(this.bodyScroll).children(items.map((it, i) =>
-      h_flex().id(`${id}-${i}`).flex_none().h(h).px(8).gap(10).items_center().rounded(6).cursor_pointer()
-        .when(i === this.cur[this.tab], (el) => el.bg(t.hover))
+      h_flex().id(`${id}-${i}`).flex_none().h(30).px(8).gap(10).items_center().rounded(6).cursor_pointer()
+        .when(i === at, (el) => el.bg(t.hover))
         .hover((s) => s.bg(t.hover))
-        .on_hover((hovered, cx) => { if (hovered && this.cur[this.tab] !== i) { this.cur[this.tab] = i; cx.notify(); } })
-        .children(row(it, i, i === this.cur[this.tab]))));
+        .on_hover((hovered, cx) => { if (hovered && at !== i) { pick(i); cx.notify(); } })
+        .when(Boolean(open), (el) => el.on_click((_e, cx) => { pick(i); open(it, cx); }))
+        .children(row(it, i, i === at))));
   }
 
   // Room for a selected row's buttons on every row, so the columns don't move with the cursor.
@@ -755,7 +843,8 @@ export default class GitlabMr extends View {
         .child(div().text_color(t.foreground).child(`Close ${m.references?.short ?? ""} without merging?`))
         .child(this.button(t, "b-close-go", "Close", "Enter", (cx) => this.close(cx)))
         .child(this.button(t, "b-close-no", "Cancel", "Esc", (cx) => { this.confirm = null; cx.notify(); }))))
-      .child(div().pt(6).border_t(1).border_color(t.border).text_size(12.5).line_height("19px").text_color(t.foreground).child(m.description?.trim() || "(no description)"));
+      .child(div().pt(6).border_t(1).border_color(t.border).text_size(12.5).text_color(t.foreground)
+        .child(m.description?.trim() ? TextView.markdown("ov-description", absoluteLinks(m.description, m.web_url)).selectable(true) : "(no description)"));
   }
 
   renderPipeline(t) {
@@ -792,6 +881,7 @@ export default class GitlabMr extends View {
   }
 
   renderCommits(t) {
+    if (this.sub?.kind === "commit") return this.renderCommit(t);
     const now = Date.now();
     if (!this.d.commits.length) return div().text_color(t.dim).child("No commits");
     return this.rowsOf(t, "commits", this.d.commits, (c) => [
@@ -799,19 +889,48 @@ export default class GitlabMr extends View {
       div().flex_1().min_w(0).truncate().text_color(t.foreground).child(c.title),
       div().w(110).flex_none().truncate().text_size(11.5).text_color(t.dim).child(c.author_name),
       div().w(70).flex_none().text_size(11).text_color(t.dim).child(ago(c.committed_date ?? c.created_at, now)),
-    ]);
+    ], { open: (c, cx) => this.showCommit(cx, c) });
+  }
+
+  renderCommit(t) {
+    const sub = this.sub;
+    const { commit: c, files, error, file } = sub;
+    if (file) return this.renderDiff(t, file, (cx) => this.openCommit(cx));
+    const when = c.authored_date ?? c.created_at;
+    const body = (c.message ?? "").split("\n").slice(1).join("\n").trim();
+    return v_flex().flex_1().min_h(0).gap(6)
+      .child(h_flex().gap(8).items_center()
+        .child(div().flex_none().text_color(t.accent).map(this.mono(t)).child(c.short_id))
+        .child(div().flex_1().min_w(0).truncate().font_semibold().text_color(t.foreground).child(c.title))
+        .child(this.button(t, "b-commit-web", "Open in browser", "o", (cx) => this.openCommit(cx))))
+      .child(div().text_size(11.5).text_color(t.dim).truncate().child([c.author_name, when && `${new Date(when).toLocaleString()} (${ago(when, Date.now())})`, c.id].filter(Boolean).join(" · ")))
+      .when(Boolean(body), (el) => el.child(v_flex().id("commit-message").flex_none().max_h(120).overflow_y_scrollbar()
+        .child(div().text_size(12.5).line_height("19px").text_color(t.foreground).child(body))))
+      .child(files === null ? div().text_color(t.dim).child("Loading…")
+        : error ? div().text_color(t.blocked ?? t.foreground).child(`Couldn't read the commit's changes: ${error.message}`)
+        : !files.length ? div().text_color(t.dim).child("No changed files")
+        : this.rowsOf(t, "commit-files", files, (f, i, sel) => this.fileRow(t, f, i, sel, () => { sub.file = f; }), {
+          at: sub.at, pick: (i) => { sub.at = i; }, open: (f, cx) => { sub.file = f; this.bodyScroll.scroll_to_item(0); cx.notify(); },
+        }));
+  }
+
+  // A changed file's row, for the MR's Changes and for a commit. show: opens its diff.
+  fileRow(t, f, i, sel, show) {
+    return [
+      div().flex_1().min_w(0).truncate().text_color(t.foreground).child(f.renamed_file ? `${f.old_path} → ${f.new_path}` : f.new_path),
+      div().flex_none().text_size(11).text_color(t.dim).child(f.new_file ? "new" : f.deleted_file ? "deleted" : ""),
+      div().w(50).flex_none().text_size(11.5).text_color(t.ansi2).child(`+${f.add}`),
+      div().w(50).flex_none().text_size(11.5).text_color(t.ansi1).child(`-${f.del}`),
+      this.slot(sel && [this.button(t, `b-diff-${i}`, "Diff", "Enter", (cx) => { show(); this.bodyScroll.scroll_to_item(0); cx.notify(); })]),
+    ];
   }
 
   renderChanges(t) {
     if (this.sub?.kind === "diff") return this.renderDiff(t, this.sub.file);
     if (!this.d.files.length) return div().text_color(t.dim).child("No changed files");
-    return this.rowsOf(t, "files", this.d.files, (f, i, sel) => [
-      div().flex_1().min_w(0).truncate().text_color(t.foreground).child(f.renamed_file ? `${f.old_path} → ${f.new_path}` : f.new_path),
-      div().flex_none().text_size(11).text_color(t.dim).child(f.new_file ? "new" : f.deleted_file ? "deleted" : ""),
-      div().w(50).flex_none().text_size(11.5).text_color(t.ansi2).child(`+${f.add}`),
-      div().w(50).flex_none().text_size(11.5).text_color(t.ansi1).child(`-${f.del}`),
-      this.slot(sel && [this.button(t, `b-diff-${i}`, "Diff", "Enter", (cx) => { this.sub = { kind: "diff", file: f }; this.bodyScroll.scroll_to_item(0); cx.notify(); })]),
-    ]);
+    return this.rowsOf(t, "files", this.d.files, (f, i, sel) => this.fileRow(t, f, i, sel, () => { this.sub = { kind: "diff", file: f }; }), {
+      open: (f, cx) => { this.sub = { kind: "diff", file: f }; this.bodyScroll.scroll_to_item(0); cx.notify(); },
+    });
   }
 
   diffLine(t, r, mark) {
@@ -822,13 +941,13 @@ export default class GitlabMr extends View {
       .child(div().flex_1().min_w(0).text_color(color).child(r.text || " "));
   }
 
-  renderDiff(t, f) {
+  renderDiff(t, f, open = (cx) => this.openFile(cx, f)) {
     const rows = diffRows(f.diff);
     const note = f.too_large || f.collapsed || !f.diff ? "GitLab doesn't send this diff (too large, binary or collapsed): open it in the browser" : null;
     return v_flex().flex_1().min_h(0).gap(6)
       .child(h_flex().gap(8).items_center().child(div().flex_1().min_w(0).truncate().text_color(t.foreground).child(f.new_path))
         .child(div().text_size(11.5).text_color(t.ansi2).child(`+${f.add}`)).child(div().text_size(11.5).text_color(t.ansi1).child(`-${f.del}`))
-        .child(this.button(t, "b-file-web", "Open in browser", "o", (cx) => this.openFile(cx, f))))
+        .child(this.button(t, "b-file-web", "Open in browser", "o", open)))
       .child(note ? div().text_color(t.dim).child(note)
         : v_flex().id("diff").flex_1().min_h(0).overflow_y_scrollbar().track_scroll(this.bodyScroll)
           .children([...rows.slice(0, DIFF_ROWS).map((r) => this.diffLine(t, r)),
@@ -877,7 +996,7 @@ export default class GitlabMr extends View {
           ? div().flex_none().text_size(11.5).text_color(t.dim).child(`${n.author?.username ?? ""} ${firstLine(n.body)}`)
           : v_flex().flex_none().gap(2)
             .child(div().text_size(11.5).text_color(t.dim).child(`${n.author?.name ?? ""} (${n.author?.username ?? ""}) · ${ago(n.created_at, now)}`))
-            .child(div().text_size(12.5).line_height("19px").text_color(t.foreground).child(n.body)))))
+            .child(div().text_size(12.5).text_color(t.foreground).child(TextView.markdown(`note-${n.id}`, absoluteLinks(n.body, d.mr.web_url)).selectable(true))))))
       .when(this.editing === th.id, (el) => el.child(this.renderEditor(t, th.id, `Reply to ${people[0]?.author?.username ?? "the thread"}`)));
   }
 

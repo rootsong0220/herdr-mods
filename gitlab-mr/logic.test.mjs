@@ -1,6 +1,6 @@
 // node gitlab-mr/logic.test.mjs
 import assert from "node:assert/strict";
-import { mergeLists, filterMrs, remotePath, sortThreads, diffRows, countLines, contextOf, outdated, logTail, stagesOf, classify, apiMessage, cleanHost, withHost, stateOf, mergeStatusText } from "./mods/gitlab-mr/logic.js";
+import { mergeLists, filterMrs, remotePath, sortThreads, diffRows, countLines, contextOf, outdated, logTail, stagesOf, classify, apiMessage, cleanHost, withHost, stateOf, mergeStatusText, absoluteLinks } from "./mods/gitlab-mr/logic.js";
 
 const mr = (id, updated, full, extra = {}) => ({ id, updated_at: updated, references: { full }, title: `t${id}`, source_branch: "b", author: { username: "u" }, ...extra });
 const both = mergeLists([mr(1, "2026-01-01", "g/a!1"), mr(2, "2026-01-03", "g/b!2")], [mr(2, "2026-01-03", "g/b!2"), mr(3, "2026-01-02", "g/a!3")]);
@@ -96,4 +96,22 @@ assert.equal(mergeStatusText("need_rebase"), "Needs a rebase");
 assert.equal(mergeStatusText("unchecked"), "Checking…");
 assert.equal(mergeStatusText("some_new_status"), "some_new_status", "an unknown value as it came");
 assert.equal(mergeStatusText(undefined), "");
+const W = "https://git.example.com/group/sub/proj/-/merge_requests/12";
+assert.equal(absoluteLinks("![shot](/uploads/abc/a.png)", W), "![shot](https://git.example.com/group/sub/proj/uploads/abc/a.png)");
+assert.equal(absoluteLinks("[job](/-/jobs/5)", W), "[job](https://git.example.com/group/sub/proj/-/jobs/5)");
+assert.equal(absoluteLinks("[other](/group/other/-/issues/3)", W), "[other](https://git.example.com/group/other/-/issues/3)", "host-relative");
+assert.equal(absoluteLinks('<img src="/uploads/x.png"> <a href="/-/commit/ab">c</a>', W), '<img src="https://git.example.com/group/sub/proj/uploads/x.png"> <a href="https://git.example.com/group/sub/proj/-/commit/ab">c</a>');
+assert.equal(absoluteLinks("[a](https://x.org/p) [b](//cdn.x/y) [c](#top)", W), "[a](https://x.org/p) [b](//cdn.x/y) [c](#top)", "absolute, protocol-relative and anchors stay");
+assert.equal(absoluteLinks("[a](/uploads/x)", "http://h:8181/g/p/-/merge_requests/1"), "[a](http://h:8181/g/p/uploads/x)", "a port and http");
+assert.equal(absoluteLinks("[a](/uploads/x)", undefined), "[a](/uploads/x)", "no web_url: as it came");
+assert.equal(absoluteLinks(null, W), "");
+assert.equal(absoluteLinks("[log][a]\n\n[a]: /uploads/k/log.txt", W), "[log][a]\n\n[a]: https://git.example.com/group/sub/proj/uploads/k/log.txt", "a reference definition");
+assert.equal(absoluteLinks('[a]: </uploads/k/a b.txt> "t"', W), '[a]: <https://git.example.com/group/sub/proj/uploads/k/a b.txt> "t"');
+assert.equal(absoluteLinks("![s](</uploads/k/shot one.png>)", W), "![s](<https://git.example.com/group/sub/proj/uploads/k/shot one.png>)", "an angle-bracket destination");
+const fenced = '```html\n<img src="/uploads/example.png">\n[x](/uploads/y)\n```\n[z](/uploads/z)';
+assert.equal(absoluteLinks(fenced, W), '```html\n<img src="/uploads/example.png">\n[x](/uploads/y)\n```\n[z](https://git.example.com/group/sub/proj/uploads/z)', "a fenced block stays, the link after it changes");
+assert.equal(absoluteLinks("~~~~\n[x](/uploads/y)\n~~~\nstill code\n~~~~\n", W), "~~~~\n[x](/uploads/y)\n~~~\nstill code\n~~~~\n", "a shorter fence doesn't close it");
+assert.equal(absoluteLinks('use `<img src="/uploads/e.png">` or ``[a](/uploads/b)`` then [c](/uploads/c)', W),
+  'use `<img src="/uploads/e.png">` or ``[a](/uploads/b)`` then [c](https://git.example.com/group/sub/proj/uploads/c)', "inline code stays");
+assert.equal(absoluteLinks("[`x`](/uploads/x)", W), "[`x`](https://git.example.com/group/sub/proj/uploads/x)", "code inside the link text");
 console.log("ok");

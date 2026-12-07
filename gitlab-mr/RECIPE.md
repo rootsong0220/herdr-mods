@@ -1,6 +1,6 @@
 # GitLab MR
 
-A popup, or a panel beside your panes, for the GitLab merge requests waiting on you: the open ones where you're a reviewer and the open ones you opened, from every project. Open one to read it, check its pipeline, look through its commits and diffs, answer and resolve its discussion threads, approve it, and merge, rebase or close it, without going to the browser. Every call goes through `glab api`, so glab keeps the login and the host.
+A popup, or a panel beside your panes, for the GitLab merge requests waiting on you: the open ones where you're a reviewer and the open ones you opened, from every project, and the merged or closed ones the same way when you switch the list to them. Open one to read it, check its pipeline, look through its commits and diffs, answer and resolve its discussion threads, approve it, and merge, rebase or close it, without going to the browser. Every call goes through `glab api`, so glab keeps the login and the host.
 
 ## Requirements
 
@@ -18,6 +18,7 @@ A popup at the top of the window, 40px down, 940px wide, up to 85% of the window
 ### The list
 
 - **Header:** `Merge requests  (N)` (15px semibold), and the repo path in a small `hover` chip while the repo filter is on.
+- **State:** three buttons under the header, `Open | Merged | Closed` (24px, radius 6, 12px; the chosen one `foreground` on `hover`, the others `dim`). A click or Ctrl+[ / Ctrl+] (previous / next) reads the list again in that state. The keys work wherever the list is on screen (also side by side with an MR open), except while a reply box or a host field has the keyboard. The choice lasts as long as the popup or panel.
 - **Filter box:** as in Handoffs (36px, radius 9, `accent` border), placeholder `Filter by project, title, branch or author…`, focused when the popup opens.
 - **State badge** (in a row and in an MR's header): the MR's state as a word, 10.5px, 1px border and text in one colour, radius 5, 6px padding: `Open` (`ansi2`), `Draft` (an open draft, `dim`), `Merged` (`ansi5`), `Closed` (`blocked`), `Locked` (GitLab merging it, `ansi3`). Any other state shows as GitLab sent it, `dim`.
 - **Merge status words** (`detailed_merge_status`, in a row and on the Overview): `mergeable` Ready to merge, `conflict` Has conflicts, `need_rebase` Needs a rebase, `ci_must_pass` Pipeline must succeed, `ci_still_running` Pipeline running, `discussions_not_resolved` Unresolved threads, `not_approved` Needs approval, `draft_status` Draft, `blocked_status` and `merge_request_blocked` Blocked by another MR, `checking`/`unchecked`/`approvals_syncing`/`preparing` Checking…, `jira_association_missing` Needs a Jira issue, `requested_changes` Changes requested, `status_checks_must_pass`/`external_status_checks` External status checks must pass, `security_policy_violations`, `commits_status`, `merge_time`, `locked_paths`, `locked_lfs_files`, `title_regex` in plain words too. A value not in this list shows as it came.
@@ -27,18 +28,18 @@ A popup at the top of the window, 40px down, 940px wide, up to 85% of the window
   - On the right, the merge status in words (11px; `ansi2` when `mergeable`, `dim` otherwise), only while the MR is open.
 - The selected and hovered rows have the `hover` background; hovering selects.
 - **Empty or broken:** `Loading…`; `No open merge requests where you're a reviewer or the author`; `No merge request matches` (or `… in <repo>`). A failed load shows a box with a 1px `blocked` border: a title (`glab not found`, `GitLab refused the login`, `Can't reach GitLab`, `Not found`, `GitLab said no`, `glab failed`), glab's or GitLab's message as it came, and for the first three, what to do (install glab; `Log in` running `glab auth login`, which keeps the token in glab's config / `GITLAB_TOKEN` / `gitlab_host`; check the network and host). The login box (host field and `Log in` button, l) shows for `GitLab refused the login` and for `Can't reach GitLab`, since an unreachable GitLab is often the wrong host or a missing port; see Logging in. `Can't reach GitLab` also covers a host glab won't take (`invalid hostname`, as `--hostname` says to a port on Windows) and TLS failures (`x509:`, `certificate`, `tls:`), which point at a wrong host or port too. When the list's two reads fail differently, the box shows the one it can fix (login or reach) first.
-- **Footer:** `↑↓ move · Enter open · Ctrl+R only the focused pane's repo · Esc close`, or `l log in · r try again · Esc close` (with `↑↓ move · Enter open` before Esc when MRs are listed) while the list shows the login box.
+- **Footer:** `↑↓ move · Enter open · Ctrl+[ Ctrl+] Open/Merged/Closed · Ctrl+R only the focused pane's repo · Esc close`, or `l log in · r try again · Esc close` (with `↑↓ move · Enter open` before Esc when MRs are listed) while the list shows the login box.
 
 ### A merge request
 
-- **Header:** the state badge and the title (15px semibold), then `group/project!12 · source → target · author` (11.5px `dim`).
+- **Header:** a `← Back` button (Esc), the state badge and the title (15px semibold), then `group/project!12 · source → target · author` (11.5px `dim`). Back takes one step, as Esc does (see Keys), so it also leaves a log, a diff or a commit; the button stays in the header on those screens.
 - **Banner:** a write GitLab accepted shows its result under the header: 28px, radius 6, `hover` fill, 1px border and text in `ansi5` for `Merged`, `blocked` for `Closed`, `ansi2` for the rest (`Approved`, `Reopened`, `Set to merge when the pipeline succeeds`, …). It stays until the next action on the MR (another write, r, Esc, opening an MR), and only on the MR it came from. After a merge the MR is read again, so the badge turns to `Merged` too.
 - **Tabs:** `Overview`, `Pipeline <status>`, `Commits <n>`, `Changes <n files>`, `Discussions <n>`. Discussions shows `open/total` in `blocked` while any thread is unresolved. The current tab has the `hover` background; a click switches.
 - **Body:** 470px tall whatever it holds, under a 1px `border` line.
 - **Message line** (12px): `Merging…` while a write runs; then `<Action> failed: <GitLab's message>` in `blocked` if GitLab refused it (a write that worked goes to the banner instead). `Some of it didn't load: …` when one of the reads failed.
 - **Footer:** the keys of the current tab (below), or `l log in · r try again · Esc back` when the MR didn't load because the login was refused.
 
-**Overview:** label/value rows (labels 120px `dim`): Branches, Author, Reviewers, Approvals (who approved, `N more needed`, `you approved`), Merge status (`detailed_merge_status` in words, `has conflicts`, `draft`, `merge_error`; only while the MR is open, since a merged or closed MR has `not_open` there and the badge already says it), Pipeline (`status (#id)`). Then the buttons: `Approve`/`Unapprove` (a), `Merge…` (m), `Rebase` (b), `Close…`/`Reopen` (c), `Open in browser` (o), `Hand to agent` (g). Approve, Merge and Rebase are shown only while the MR is open. One check decides both a button and its key: Approve needs the MR open and `user_can_approve` not false (Unapprove only that you approved), Merge needs it open and `user.can_merge` not false, Rebase needs it open, Close/Reopen needs it `opened` or `closed`. A button that fails its check is drawn `dim` and does nothing, and its key does nothing either. Nothing acts while the MR itself failed to load. Under them, the description as plain text (markdown left as written).
+**Overview:** label/value rows (labels 120px `dim`): Branches, Author, Reviewers, Approvals (who approved, `N more needed`, `you approved`), Merge status (`detailed_merge_status` in words, `has conflicts`, `draft`, `merge_error`; only while the MR is open, since a merged or closed MR has `not_open` there and the badge already says it), Pipeline (`status (#id)`). Then the buttons: `Approve`/`Unapprove` (a), `Merge…` (m), `Rebase` (b), `Close…`/`Reopen` (c), `Open in browser` (o), `Hand to agent` (g). Approve, Merge and Rebase are shown only while the MR is open. Comments, replies, Resolve/Unresolve and job Retry stay available on a merged or closed MR, since GitLab allows them there. One check decides both a button and its key: Approve needs the MR open and `user_can_approve` not false (Unapprove only that you approved), Merge needs it open and `user.can_merge` not false, Rebase needs it open, Close/Reopen needs it `opened` or `closed`. A button that fails its check is drawn `dim` and does nothing, and its key does nothing either. Nothing acts while the MR itself failed to load. Under them, the description rendered as markdown (`TextView.markdown`: headings, lists, code blocks, tables, links; selectable). GitLab's relative links and images (`/uploads/…`, `/-/…` under the project, other `/…` under the host) are made absolute from the MR's `web_url` first: in `[x](…)`, `[x](<…>)`, reference definitions `[x]: …` and HTML `src=`/`href=`, but not inside fenced code blocks (``` or ~~~) or inline code, which stay as written. A link opens with TextView's own URL opening (the browser).
 
 - **Merge…** opens a row with an `accent` border: `☑/☐ Squash` (s), `☑/☐ Delete source branch` (d), `☑/☐ When pipeline succeeds` (w), `Merge` (Enter), `Cancel` (Esc). The boxes start from GitLab's values: `squash` or `squash_on_merge`; `force_remove_source_branch`, else `should_remove_source_branch`; and when-pipeline-succeeds if `merge_when_pipeline_succeeds` is already on or the head pipeline is still running (`created`, `waiting_for_resource`, `preparing`, `pending`, `running`, `scheduled`).
 - **Close…** opens a row with a `blocked` border: `Close !12 without merging?`, `Close` (Enter), `Cancel` (Esc).
@@ -48,9 +49,13 @@ A popup at the top of the window, 40px down, 940px wide, up to 85% of the window
 
 - **Log:** `stage / name · status · last 200 lines` with `Retry` and `Open`, then the job's log in the terminal font (`settings().font_family`, 12px), scrolled to the end.
 
-**Commits:** short SHA (`accent`, terminal font), title, author, age. Enter opens the commit in the browser.
+**Commits:** short SHA (`accent`, terminal font), title, author, age. Enter or a click opens the commit's screen:
 
-**Changes:** path (`old → new` for a rename), `new`/`deleted`, `+added` (`ansi2`), `-removed` (`ansi1`), and `Diff` (Enter) on the selected row.
+- the short SHA, the title (semibold) and `Open in browser` (o, the commit's page); `author · local time (age) · full SHA` (11.5px `dim`); the rest of the message after the title, up to 120px tall and scrolling;
+- its changed files from `GET projects/<project_id>/repository/commits/<sha>/diff?per_page=100`, in the rows Changes uses (path, `new`/`deleted`, `+added`, `-removed`, `Diff` on the selected row). Enter or a click shows that file's diff on the Changes diff screen; there `o` opens the file's place on the commit's page.
+- `Loading…` while it's read; `Couldn't read the commit's changes: <message>` if that fails; `No changed files`.
+
+**Changes:** path (`old → new` for a rename), `new`/`deleted`, `+added` (`ansi2`), `-removed` (`ansi1`), and `Diff` (Enter) on the selected row. A click on a row opens its diff too.
 
 - **Diff:** the path, the counts and `Open in browser` (o), then the diff in the terminal font: old and new line numbers (40px each, `dim`), `+` lines `ansi2`, `-` lines `ansi1`, `@@` lines `ansi6`, the rest `foreground`. At most 3000 lines, then `N more lines: open it in the browser`. GitLab sends no text for a diff that's too large, binary or collapsed: the popup says so and offers the browser.
 
@@ -58,7 +63,7 @@ A popup at the top of the window, 40px down, 940px wide, up to 85% of the window
 
 - the selected thread's place (`path:line`, with `(outdated: on an earlier version of the diff)` or `(not in the current diff)` when no context is shown, or `On the merge request`), and `Reply` (Enter), `Resolve`/`Unresolve` (x, only for a resolvable thread), `New comment` (n);
 - for a line comment found in the current diff, the two lines before and after it in the diff's colours, its own line on the `hover` background;
-- every comment: `Name (username) · 2h ago` (11.5px `dim`) and its text as written; system notes (`changed this line in version 2`) as one `dim` line;
+- every comment: `Name (username) · 2h ago` (11.5px `dim`) and its text rendered as markdown (`TextView.markdown`: headings, lists, code blocks, tables, links; selectable). GitLab's relative links and images (`/uploads/…`, `/-/…` under the project, other `/…` under the host) are made absolute from the MR's `web_url` first: in `[x](…)`, `[x](<…>)`, reference definitions `[x]: …` and HTML `src=`/`href=`, but not inside fenced code blocks (``` or ~~~) or inline code, which stay as written. A link opens with TextView's own URL opening (the browser); system notes (`changed this line in version 2`) as one `dim` line;
 - while replying, under the thread: a 96px textarea with an `accent` border, `Send` (Ctrl+Enter) and `Cancel` (Esc). `New comment` puts the same box in place of the thread.
 
 ### As a panel
@@ -68,7 +73,7 @@ The same mod also runs as a block in a layout, a panel at the right of the panes
 - **Size:** the block fills its column (`size_full`), `background` fill, 14px padding, 10px gap. You set the width by dragging the column's edge; the list and the MR body take the height that's left instead of the popup's 9 rows and 470px.
 - **Side by side:** from 900px wide, the list stays on the left at 340px and the open MR shows on the right, after a 1px `border` line and 14px of space. With no MR open, the right side says `Pick a merge request on the left` (`dim`). Narrower, it's one screen at a time as in the popup.
 - **Reading:** the list is read once, when the panel first shows. Herdr keeps a hidden block running and tells it nothing when it shows again, so there's no reload on show and no polling: the list header has a `Reload` button (r), and r reloads the list whenever the keyboard is on the panel itself and not in the filter. Side by side with an MR open, r there reloads the list and the MR together.
-- **Keyboard:** the panel doesn't take the keyboard when it shows, so what you were typing in a terminal stays there. Clicking the panel gives it the keyboard, and clicking the filter gives it to the filter. Side by side with an MR open, keys typed in the filter or the list's host field stay with the list; anywhere else in the panel they go to the MR, except that l logs in from whichever side shows the login box and r reloads both.
+- **Keyboard:** the panel doesn't take the keyboard when it shows, so what you were typing in a terminal stays there. Clicking the panel gives it the keyboard, and clicking the filter gives it to the filter. Side by side with an MR open, keys typed in the filter or the list's host field stay with the list; anywhere else in the panel they go to the MR, except that l logs in from whichever side shows the login box and r reloads both (while the MR is still loading, l and r still serve the list's box).
 - **Esc:** steps back as in the popup, but on the list it does nothing and goes on to Herdr: the panel is hidden with the layout command, not by the mod.
 - **Hand to agent** opens the agent's tab without closing anything.
 - **The layout node:** a hidden column at the right end of the row that holds your panes, with the mod in a block:
@@ -86,8 +91,11 @@ The same mod also runs as a block in a layout, a panel at the right of the panes
 ## How it behaves
 
 - **Who you are:** `GET user`. The list is two calls, merged by MR id and sorted by `updated_at`, newest first:
-  - `merge_requests?scope=all&state=opened&reviewer_username=<you>&per_page=100`
+  - `merge_requests?scope=all&state=opened&per_page=100&reviewer_username=<you>`
   - `merge_requests?scope=created_by_me&state=opened&per_page=100`
+  - Merged or Closed: the same two with `state=<merged or closed>&per_page=50&order_by=updated_at&sort=desc` in place of `state=opened&per_page=100` (the most recent 50 of each).
+  - Coming back from an MR, the list selects that MR again (found by host and id, also after a reload, and even if the pointer passed over other rows meanwhile) and scrolls to it.
+  - Switching the state drops a read for the old state that's still on its way.
 - **Filter:** split on whitespace; a row stays if every word appears, ignoring case, in its reference, title, source branch, author username or name.
 - **Ctrl+R** (Cmd+R on macOS): runs `git -C <focused pane's cwd> remote get-url origin`, takes the project path (`git@host:a/b.git`, `ssh://…/a/b`, `http(s)://host:port/a/b(.git)`) and keeps only MRs whose reference is that path. Again turns it off. Without a repo, a `dim` line says `The focused pane isn't in a git repo with an origin remote`.
 - **Opening an MR** reads, at once: the MR, `/approvals`, `/commits?per_page=100`, `/diffs?per_page=100`, `/discussions?per_page=100`, then `projects/<head_pipeline.project_id>/pipelines/<head_pipeline.id>/jobs?per_page=100` (the MR's `project_id` when the pipeline has none: a pipeline run in a fork belongs to the fork). Each job keeps that project id for its log and retry. Added and removed lines are counted from each file's diff text.
@@ -122,8 +130,8 @@ The same mod also runs as a block in a layout, a panel at the right of the panes
   - Tab / Shift+Tab: next / previous tab. r: reload. o: open the MR in the browser (in a diff: that file).
   - ↑↓: move in Pipeline, Commits, Changes and Discussions.
   - Overview: a, m, b, c, g as above. In the merge row: s, d, w toggle, Enter merges. In the close row: Enter closes.
-  - Pipeline: Enter log, t retry (in the log: that job). Commits: Enter open. Changes: Enter diff. Discussions: Enter reply, x resolve or unresolve, n new comment.
-  - Esc steps back: out of a reply box (keeping the text), a confirm row, a log or diff, the MR, then closes the popup (in a panel, the list ignores it: see As a panel).
+  - Pipeline: Enter log, t retry (in the log: that job). Commits: Enter the commit's screen, then ↑↓ and Enter a file's diff, o the commit's page. Changes: Enter diff. Discussions: Enter reply, x resolve or unresolve, n new comment.
+  - Esc (or `← Back`) steps back: out of a reply box (keeping the text), a confirm row, a log or diff, a commit's file diff to the commit, a commit to the Commits list, the MR, then closes the popup (in a panel, the list ignores it: see As a panel). Each step back keeps the tab and the row selected before it. In a side-by-side panel, leaving the MR empties the right side and the list keeps its selection.
 - **Opening:** no key is bound. `ctrl-shift-g` is free in Herdr's default keys and in `keymap/`: add `{ "global": { "ctrl-shift-g": "mod.open:gitlab-mr" } }` to your `keys.json`, or use `mod.open {"name":"gitlab-mr"}`. The panel opens with `layout.toggle` instead (see As a panel).
 
 ## Built from
@@ -158,5 +166,6 @@ The same mod also runs as a block in a layout, a panel at the right of the panes
 - With the login refused, the box has the host field filled with `gitlab_host`; Log in opens a `glab login` tab for that host and writes `gitlab_host` to `herdr-mods.json` without dropping its other keys; after the login, r lists the MRs.
 - Enter on an MR shows the Overview; Tab goes through Pipeline (Enter shows a job's last lines), Commits, Changes (Enter shows a coloured diff) and Discussions (unresolved first, line comments with their diff lines).
 - A reply that GitLab refuses shows its message, and the text is still in the box.
+- Merged and Closed list those MRs (their write buttons off); a commit opens its own files and diffs; descriptions and comments read as markdown with working links; `← Back` and Esc go back one step at a time and land on the row you left.
 - In a layout with the `gitlab-mr-panel` column, its key shows the panel without taking the keyboard from the terminal; from 900px wide the list and the open MR sit side by side; Reload reads the list again; Esc on the list does nothing.
 - Merge and Close each need a second Enter; their errors read as GitLab wrote them. After a merge, the banner says `Merged` and the header's badge reads `Merged`.

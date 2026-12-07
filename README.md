@@ -16,7 +16,7 @@ Mods and layouts for [Herdr](https://herdr.dev). Each folder is one entry. Its `
 | [`updates/`](updates/RECIPE.md) | mod | A toast when a newer version of this repo is out (checked once a day). Needs a 0px block in your layout |
 | [`installed/`](installed/RECIPE.md) | mod | A `Mods` row in the sidebar that opens the list of mods installed from this repo, with their versions and what uses them. Update or remove one with a button that starts your agent (suggested key `alt-m`) |
 | [`handoffs/`](handoffs/RECIPE.md) | mod | Popup of your agent handoff documents (`~/.claude/handoffs`), newest first, with a preview. Enter starts your agent in the repo's folder to carry on; Ctrl+O reads the whole document in a Viewer pane (suggested key `ctrl-shift-h`) |
-| [`gitlab-mr/`](gitlab-mr/RECIPE.md) | mod | Popup, or panel beside the panes, of the GitLab merge requests you review or opened, from every project. Read the pipeline, commits, diffs and review threads; reply, resolve, approve, merge, rebase or close without the browser (suggested key `ctrl-shift-g`) |
+| [`gitlab-mr/`](gitlab-mr/RECIPE.md) | mod | Popup, or panel beside the panes, of the GitLab merge requests you review or opened (open, merged or closed), from every project. Read the pipeline, each commit's changes, diffs, and the description and review threads as markdown; reply, resolve, approve, merge, rebase or close without the browser (suggested key `ctrl-shift-g`) |
 
 Versions and what changed in each: [`CHANGELOG.md`](CHANGELOG.md).
 

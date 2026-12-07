@@ -193,3 +193,39 @@ const MERGE_STATUS = {
   not_open: "Not open",
 };
 export const mergeStatusText = (s) => (s ? MERGE_STATUS[s] ?? s : "");
+
+// GitLab writes uploads and in-project links relative to the project ("/uploads/…", "/-/…") and other links relative to the host.
+// They're made absolute from the MR's web_url, so a link opens and an image can load outside GitLab's own pages.
+// Only what renders as a link or an image changes: fenced code blocks and inline code are quoted text and stay as written.
+export function absoluteLinks(md, webUrl) {
+  if (!md) return "";
+  const m = /^(https?:\/\/[^/]+)(\/.*?)\/-\/merge_requests\/\d+/.exec(webUrl ?? "");
+  if (!m) return md;
+  const [, origin, project] = m;
+  const abs = (p) => (p.startsWith("/uploads/") || p.startsWith("/-/") ? origin + project + p : origin + p);
+  const links = (text) => text
+    // [x](</path with spaces>), [x](/path), the reference definition [x]: /path (or <…>), and HTML src=/href=.
+    .replace(/(\]\(\s*<)(\/(?!\/)[^>\n]*)/g, (_, a, p) => a + abs(p))
+    .replace(/(\]\()(\/(?!\/)[^)\s]*)/g, (_, a, p) => a + abs(p))
+    .replace(/^( {0,3}\[[^\]\n]+\]:[ \t]*<?)(\/(?!\/)[^\s>]*)/gm, (_, a, p) => a + abs(p))
+    .replace(/(\b(?:src|href)=["'])(\/(?!\/)[^"']*)/g, (_, a, p) => a + abs(p));
+  // Inline code: a run of backticks up to the same run.
+  const prose = (text) => text.replace(/(`+)[\s\S]*?(?<!`)\1(?!`)|[^`]+|`+/g, (seg, ticks) => (ticks ? seg : links(seg)));
+  const out = [];
+  let plain = [];
+  let fence = null;
+  const flush = () => { if (plain.length) out.push(prose(plain.join("\n"))); plain = []; };
+  for (const line of md.split("\n")) {
+    const f = /^ {0,3}(`{3,}|~{3,})/.exec(line);
+    if (fence) {
+      out.push(line);
+      if (f && f[1][0] === fence[0] && f[1].length >= fence.length && /^ {0,3}[`~]+[ \t]*$/.test(line)) fence = null;
+    } else if (f) {
+      flush();
+      out.push(line);
+      fence = f[1];
+    } else plain.push(line);
+  }
+  flush();
+  return out.join("\n");
+}
