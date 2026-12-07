@@ -1,6 +1,6 @@
 // node gitlab-mr/logic.test.mjs
 import assert from "node:assert/strict";
-import { mergeLists, filterMrs, remotePath, sortThreads, diffRows, countLines, contextOf, outdated, logTail, stagesOf, classify, apiMessage, cleanHost, withHost } from "./mods/gitlab-mr/logic.js";
+import { mergeLists, filterMrs, remotePath, sortThreads, diffRows, countLines, contextOf, outdated, logTail, stagesOf, classify, apiMessage, cleanHost, withHost, stateOf, mergeStatusText } from "./mods/gitlab-mr/logic.js";
 
 const mr = (id, updated, full, extra = {}) => ({ id, updated_at: updated, references: { full }, title: `t${id}`, source_branch: "b", author: { username: "u" }, ...extra });
 const both = mergeLists([mr(1, "2026-01-01", "g/a!1"), mr(2, "2026-01-03", "g/b!2")], [mr(2, "2026-01-03", "g/b!2"), mr(3, "2026-01-02", "g/a!3")]);
@@ -61,6 +61,9 @@ assert.deepEqual(classify(null, new Error("`herdr.exec`: cannot run glab: Argume
 assert.deepEqual(classify(null, new Error("`herdr.exec`: cannot run env: No such file or directory (os error 2)")),
   { kind: "other", message: "`herdr.exec`: cannot run env: No such file or directory (os error 2)" }, "env missing isn't glab missing");
 assert.equal(classify({ code: 127, stdout: "", stderr: "env: 'glab': No such file or directory\nenv: use -[v]S to pass options in shebang lines" }).kind, "missing", "env couldn't find glab");
+assert.equal(classify({ code: 1, stdout: "", stderr: "Error parsing --hostname: invalid hostname" }).kind, "network", "a host glab can't take");
+assert.equal(classify({ code: 1, stdout: "", stderr: 'Get "https://h/api/v4/user": tls: failed to verify certificate: x509: certificate signed by unknown authority' }).kind, "network", "TLS");
+assert.equal(classify({ code: 2, stdout: "", stderr: "glab: unknown flag: --frobnicate" }).kind, "other", "not every glab error is the host's");
 assert.equal(classify({ code: 1, stdout: '{"message":"401 Unauthorized"}', stderr: "glab: 401 Unauthorized (HTTP 401)" }).kind, "auth");
 assert.equal(classify({ code: 1, stdout: "", stderr: 'Get "http://h/api/v4/user": dial tcp 10.0.0.1:80: connect: connection refused' }).kind, "network");
 assert.deepEqual(classify({ code: 1, stdout: '{"message":"405 Method Not Allowed"}', stderr: "glab: 405 Method Not Allowed (HTTP 405)" }), { kind: "gitlab", message: "405 Method Not Allowed" });
@@ -81,4 +84,16 @@ assert.deepEqual(JSON.parse(withHost('{"agent":["x"],"gitlab_host":"h"}', "").te
 assert.equal(withHost("{oops", "h").error, "herdr-mods.json isn't valid JSON");
 assert.equal(withHost("[1]", "h").error, "herdr-mods.json isn't a JSON object");
 assert.deepEqual(withHost("  \n", "h"), { text: '{\n  "gitlab_host": "h"\n}\n' }, "an empty file counts as {}");
+assert.equal(stateOf({ state: "opened" }), "Open");
+assert.equal(stateOf({ state: "opened", draft: true }), "Draft");
+assert.equal(stateOf({ state: "merged", draft: true }), "Merged", "a merged draft is merged");
+assert.equal(stateOf({ state: "closed" }), "Closed");
+assert.equal(stateOf({ state: "locked" }), "Locked");
+assert.equal(stateOf({ state: "archived" }), "archived", "an unknown state as it came");
+assert.equal(stateOf(null), "");
+assert.equal(mergeStatusText("mergeable"), "Ready to merge");
+assert.equal(mergeStatusText("need_rebase"), "Needs a rebase");
+assert.equal(mergeStatusText("unchecked"), "Checking…");
+assert.equal(mergeStatusText("some_new_status"), "some_new_status", "an unknown value as it came");
+assert.equal(mergeStatusText(undefined), "");
 console.log("ok");

@@ -114,6 +114,8 @@ export function classify(result, rejected) {
   const api = apiMessage(result.stdout);
   const err = (result.stderr ?? "").trim();
   if (result.code === 127 && /\bglab\b.*no such file or directory/i.test(err)) return { kind: "missing", message: "glab is not installed or not on PATH" };
+  // A host glab can't take (Windows' --hostname with a port) or a TLS failure: the wrong host or port, fixed in the login box.
+  if (/invalid hostname|x509:|certificate|\btls:/i.test(err) && !api) return { kind: "network", message: err };
   if (/\b401\b|unauthorized|not authenticated|no token|authentication/i.test(err + " " + (api ?? ""))) return { kind: "auth", message: api ?? err };
   if (/dial tcp|connection refused|no such host|i\/o timeout|deadline exceeded|network is unreachable|timeout/i.test(err) && !api) return { kind: "network", message: err };
   if (/\b404\b/.test(err)) return { kind: "notfound", message: api ?? err };
@@ -154,3 +156,40 @@ export function withHost(text, host) {
   else delete next.gitlab_host;
   return { text: JSON.stringify(next, null, 2) + "\n" };
 }
+
+// The MR's state as a word for its badge. An open draft reads Draft; GitLab locks an MR while it merges it.
+export function stateOf(mr) {
+  const s = mr?.state;
+  if (s === "opened") return mr.draft || mr.work_in_progress ? "Draft" : "Open";
+  return { merged: "Merged", closed: "Closed", locked: "Locked" }[s] ?? s ?? "";
+}
+
+// detailed_merge_status (GitLab's "Merge status" values) in words. A value GitLab adds later shows as it came.
+const MERGE_STATUS = {
+  mergeable: "Ready to merge",
+  conflict: "Has conflicts",
+  need_rebase: "Needs a rebase",
+  ci_must_pass: "Pipeline must succeed",
+  ci_still_running: "Pipeline running",
+  discussions_not_resolved: "Unresolved threads",
+  not_approved: "Needs approval",
+  draft_status: "Draft",
+  blocked_status: "Blocked by another MR",
+  checking: "Checking…",
+  unchecked: "Checking…",
+  approvals_syncing: "Checking…",
+  preparing: "Checking…",
+  jira_association_missing: "Needs a Jira issue",
+  requested_changes: "Changes requested",
+  merge_request_blocked: "Blocked by another MR",
+  status_checks_must_pass: "External status checks must pass",
+  external_status_checks: "External status checks must pass",
+  security_policy_violations: "Security policy violations",
+  commits_status: "Commits need attention",
+  merge_time: "Can't merge yet (merge time)",
+  locked_paths: "Locked paths",
+  locked_lfs_files: "Locked LFS files",
+  title_regex: "Title doesn't match the rule",
+  not_open: "Not open",
+};
+export const mergeStatusText = (s) => (s ? MERGE_STATUS[s] ?? s : "");

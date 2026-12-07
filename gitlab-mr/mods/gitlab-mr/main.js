@@ -8,12 +8,14 @@ import { v_flex, h_flex, InputState, Input, TextareaState, Textarea, ScrollHandl
 import { appHome, checking, closeOverlay, exec, focused, home, props, readTextFile, run, settings, theme, window, writeTextFile } from "herdr";
 import { exists } from "fs/promises";
 import { createHash } from "crypto";
-import { mergeLists, filterMrs, refPath, remotePath, sortThreads, diffRows, countLines, contextOf, outdated, logTail, stagesOf, classify, ago, cleanHost, withHost } from "./logic.js";
+import { mergeLists, filterMrs, refPath, remotePath, sortThreads, diffRows, countLines, contextOf, outdated, logTail, stagesOf, classify, ago, cleanHost, withHost, stateOf, mergeStatusText } from "./logic.js";
 
 const TABS = ["Overview", "Pipeline", "Commits", "Changes", "Discussions"];
 const ROW = 44;
 const LIST_ROWS = 9;
 const BODY = 470;
+const WIDE = 900;
+const LIST_W = 340;
 const THREAD_ROWS = 5;
 const TRACE_LINES = 200;
 const DIFF_ROWS = 3000;
@@ -83,6 +85,9 @@ async function folderFor(name, roots, homeDir) {
 
 export default class GitlabMr extends View {
   init(_props, cx) {
+    // A popup (mod.open) or a block in the layout, a panel beside the panes.
+    this.popup = Boolean(props()?.overlay);
+    this.width = 0;
     this.home = home();
     this.cfg = { host: null, agent: DEFAULT_AGENT, roots: [] };
     this.list = null;
@@ -103,7 +108,10 @@ export default class GitlabMr extends View {
     this.input = InputState.new({ placeholder: "Filter by project, title, branch or author…" });
     this.input.on("change", (_e, cx) => { this.filter = this.input.value(); this.at = 0; this.scroll.scroll_to_item(0); cx.notify(); });
     this.input.on("submit", (_e, cx) => this.openMr(this.rows()[this.at], cx));
-    this.input.focus();
+    this.input.on("focus", () => { this.filterFocused = true; });
+    this.input.on("blur", () => { this.filterFocused = false; });
+    // A panel shares the window with terminals: what you were typing there must not land in the filter.
+    if (this.popup) this.input.focus();
     this.hostInput = InputState.new({ placeholder: "gitlab.example.com" });
     this.hostInput.on("submit", (_e, cx) => this.login(cx));
     this.hostInput.on("focus", () => { this.hostFocused = true; });
@@ -111,7 +119,7 @@ export default class GitlabMr extends View {
     this.handle = cx.focus_handle();
     if (checking()) return;
     // Opening the popup can take focus back from the first call.
-    cx.timer.after(600, () => this.settleFocus());
+    if (this.popup) cx.timer.after(600, () => this.settleFocus());
     cx.spawn(async (cx) => { await this.loadConfig(); this.hostInput.set_value(this.cfg.host ?? ""); await this.loadList(cx); });
   }
 
@@ -140,7 +148,8 @@ export default class GitlabMr extends View {
       this.api("merge_requests?scope=created_by_me&state=opened&per_page=100", { want: "array" }),
     ]);
     if (seq !== this.listSeq) return;
-    this.listError = review.error ?? mine.error ?? null;
+    // An error the login box can fix comes first: it's the one that has something to offer.
+    this.listError = [review.error, mine.error].find((e) => FIXABLE.has(e?.kind)) ?? review.error ?? mine.error ?? null;
     this.list = mergeLists(review.data, mine.data);
     this.settleFocus();
     cx.notify();
@@ -149,11 +158,17 @@ export default class GitlabMr extends View {
   rows() { return filterMrs(this.list ?? [], this.filter, this.repo); }
 
   // Whether the screen shows the login box: any of the list's reads refused, or an MR that didn't load for it. l and r follow the same rule.
-  loginShown() { return this.mr ? Boolean(this.d && !this.d.loaded && FIXABLE.has(this.d.error?.kind)) : FIXABLE.has(this.listError?.kind); }
+  // list: the list's box, which a wide panel shows beside an open MR.
+  loginShown(list = !this.mr) { return list ? FIXABLE.has(this.listError?.kind) : Boolean(this.d && !this.d.loaded && FIXABLE.has(this.d.error?.kind)); }
+
+  // A panel wide enough for the list and the MR side by side.
+  wide() { return !this.popup && this.width >= WIDE; }
 
   // The filter would take l and r as typing: while the list shows the login box, the keyboard goes to the popup. The host field keeps it.
   settleFocus() {
     if (this.mr || (this.hostFocused && this.loginShown())) return;
+    // A panel only moves the keyboard it already has.
+    if (!this.popup && !this.handle.is_focused() && !this.filterFocused) return;
     if (this.loginShown()) this.handle.focus();
     else this.input.focus();
   }
@@ -178,7 +193,7 @@ export default class GitlabMr extends View {
   // What was read from the old host goes: reads still on their way are dropped, the open MR closes, and the list waits for r
   // with the login box. Drafts stay under the old host's keys.
   switchHost(host) {
-    const error = this.mr ? this.d?.error : this.listError;
+    const error = FIXABLE.has(this.listError?.kind) ? this.listError : this.d?.error;
     this.cfg.host = host || null;
     this.listSeq++;
     this.detailSeq++;
@@ -232,6 +247,7 @@ export default class GitlabMr extends View {
     this.sub = null;
     this.confirm = null;
     this.msg = null;
+    this.banner = null;
     this.editing = null;
     this.handle.focus();
     cx.notify();
@@ -252,6 +268,8 @@ export default class GitlabMr extends View {
     const pipe = full.data?.head_pipeline;
     // A pipeline run in a fork belongs to the fork's project, and so do its jobs.
     const pipeProject = pipe?.project_id ?? mr.project_id;
+    // A host switch or a newer read meanwhile: the old MR's pipeline isn't asked of the new host.
+    if (this.mr !== mr || seq !== this.detailSeq) return;
     const jobs = pipe ? await this.api(`projects/${pipeProject}/pipelines/${pipe.id}/jobs?per_page=100`, { want: "array" }) : { data: [] };
     if (this.mr !== mr || seq !== this.detailSeq) return;
     const files = (diffs.data ?? []).map((f) => ({ ...f, ...countLines(f.diff) }));
@@ -275,6 +293,7 @@ export default class GitlabMr extends View {
   }
 
   back(cx) {
+    this.banner = null;
     if (this.editing) { this.editing = null; this.handle.focus(); }
     else if (this.confirm) this.confirm = null;
     else if (this.sub) this.sub = null;
@@ -282,7 +301,8 @@ export default class GitlabMr extends View {
       this.mr = null;
       this.input.focus();
       if (this.dirty) { this.dirty = false; cx.spawn(async (cx) => this.loadList(cx)); }
-    } else return closeOverlay(props().overlay);
+    } else if (this.popup) return closeOverlay(props().overlay);
+    else return;
     cx.notify();
   }
 
@@ -296,12 +316,15 @@ export default class GitlabMr extends View {
     if (this.busy.has(id)) return;
     this.busy.set(id, label);
     this.msg = null;
+    this.banner = null;
     cx.notify();
     cx.spawn(async (cx) => {
       const r = await this.api(endpoint, opts);
       const here = Boolean(this.mr) && this.mrKey() === id;
       if (!r.error) this.dirty = true;
-      if (here) this.msg = r.error ? { bad: true, text: `${label} failed: ${r.error.message}` } : { bad: false, text: done };
+      // A write that worked shows as a banner under the header until the next action; an error stays on the message line.
+      if (here && r.error) this.msg = { bad: true, text: `${label} failed: ${r.error.message}` };
+      if (here && !r.error) this.banner = { id, text: done };
       after?.(!r.error, here);
       // The MR stays busy until the reload shows the write's result: a second press before it would act on the old state (Approve twice).
       if (here && !r.error) {
@@ -446,7 +469,7 @@ export default class GitlabMr extends View {
   async handOff() {
     const m = this.d?.mr ?? this.mr;
     const folder = await folderFor(refPath(m).split("/").pop(), this.cfg.roots, this.home);
-    closeOverlay(props().overlay);
+    if (this.popup) closeOverlay(props().overlay);
     run("terminal.open", {
       argv: [...this.cfg.agent, `GitLab MR ${m.references?.full} (${m.web_url}) 을 맡아 주세요. 미해결 리뷰 thread 와 pipeline 상태부터 확인해 주세요.`],
       folder, place: "tab", name: `mr ${m.references?.short ?? m.iid}`,
@@ -458,15 +481,18 @@ export default class GitlabMr extends View {
   onKey(e, cx) {
     const k = e.key;
     const ctrl = e.modifiers.control || e.modifiers.platform;
+    // A panel's list has nothing to close: Esc goes on to Herdr.
+    if (k === "escape" && !this.popup && !this.mr) return;
     if (k === "escape") { cx.stop_propagation(); return this.back(cx); }
-    if (!this.mr) {
-      // Typing in the login box's host field.
-      if (this.hostFocused && this.loginShown()) return;
+    // Typing in a login box's host field, whichever side it's on: no shortcut, Ctrl+R included.
+    if (this.hostFocused && (this.loginShown(true) || (this.mr && this.loginShown(false)))) return;
+    // Side by side, the filter and the list's host field keep the list's keys while an MR is open.
+    if (!this.mr || (this.wide() && (this.filterFocused || this.hostFocused))) {
       if (ctrl && k === "r") { cx.stop_propagation(); return void cx.spawn(async (cx) => this.toggleRepo(cx)); }
       const rows = this.rows();
       // Only with the keyboard on the popup itself: in the filter these are letters.
       if (this.handle.is_focused()) {
-        if (this.loginShown() && (k === "l" || k === "r")) {
+        if ((this.loginShown(true) && k === "l") || (k === "r" && (this.loginShown(true) || !this.popup))) {
           cx.stop_propagation();
           return k === "l" ? this.login(cx) : void cx.spawn(async (cx) => this.loadList(cx));
         }
@@ -484,13 +510,17 @@ export default class GitlabMr extends View {
       return;
     }
     if (!this.d) return;
-    // Typing in the login box's host field.
-    if (this.hostFocused && this.loginShown()) return;
     cx.stop_propagation();
     if (k === "tab") { this.tab = (this.tab + (e.modifiers.shift ? TABS.length - 1 : 1)) % TABS.length; this.sub = null; this.confirm = null; this.bodyScroll.scroll_to_item(0); return cx.notify(); }
     if (k === "o" && !this.sub) return cx.open_url(this.d.mr.web_url);
-    if (k === "r" && !this.confirm) { this.msg = null; return void cx.spawn(async (cx) => this.loadDetail(cx)); }
-    if (k === "l" && this.loginShown()) return this.login(cx);
+    // Side by side, r and l also serve the list beside the MR, whose box shows them.
+    if (k === "r" && !this.confirm) {
+      this.msg = null;
+      this.banner = null;
+      if (this.wide()) cx.spawn(async (cx) => this.loadList(cx));
+      return void cx.spawn(async (cx) => this.loadDetail(cx));
+    }
+    if (k === "l" && (this.loginShown() || (this.wide() && this.loginShown(true)))) return this.login(cx);
     if (this.confirm) {
       const o = this.mergeOpts;
       if (k === "enter") return this.confirm.kind === "merge" ? this.merge(cx) : this.close(cx);
@@ -529,17 +559,21 @@ export default class GitlabMr extends View {
 
   render() {
     const t = theme();
-    return v_flex()
+    const root = v_flex()
       .id("gitlab-mr")
       .track_focus(this.handle)
-      .w_full()
-      .min_h(0)
-      .p(18)
       .gap(10)
-      .bg(t.popover)
       .text_size(13)
-      .on_key_down((e, cx) => this.onKey(e, cx))
-      .children(this.mr ? this.renderDetail(t) : this.renderList(t));
+      .on_key_down((e, cx) => this.onKey(e, cx));
+    if (this.popup) return root.w_full().min_h(0).p(18).bg(t.popover).children(this.mr ? this.renderDetail(t) : this.renderList(t));
+    return root.size_full().min_h(0).p(14).bg(t.background)
+      .on_size_change((size, cx) => { const was = this.wide(); this.width = size.width; if (this.wide() !== was) cx.notify(); })
+      .children(!this.wide() ? (this.mr ? this.renderDetail(t) : this.renderList(t)) : [
+        h_flex().flex_1().min_h(0).gap(14)
+          .child(v_flex().w(LIST_W).flex_none().h_full().min_h(0).gap(10).children(this.renderList(t)))
+          .child(v_flex().flex_1().min_w(0).h_full().min_h(0).gap(10).pl(14).border_l(1).border_color(t.border)
+            .children(this.mr ? this.renderDetail(t) : [div().text_color(t.dim).child("Pick a merge request on the left")])),
+      ]);
   }
 
   button(t, id, label, key, act, on = true) {
@@ -552,6 +586,19 @@ export default class GitlabMr extends View {
       .child(label).when(Boolean(key), (el) => el.child(div().text_size(10.5).text_color(t.dim).child(key)));
   }
 
+  // Open, Draft, Merged, Closed or Locked, in the state's colour.
+  badge(t, mr) {
+    const s = stateOf(mr);
+    const c = { Open: t.ansi2, Draft: t.dim, Merged: t.ansi5, Closed: t.blocked ?? t.ansi1, Locked: t.ansi3 }[s] ?? t.dim;
+    return div().flex_none().px(6).rounded(5).border_1().border_color(c ?? t.border).text_size(10.5).text_color(c ?? t.foreground).child(s);
+  }
+
+  renderBanner(t) {
+    const c = { Merged: t.ansi5, Closed: t.blocked ?? t.ansi1 }[this.banner.text] ?? t.ansi2;
+    return h_flex().flex_none().h(28).px(10).items_center().rounded(6).border_1().border_color(c ?? t.border).bg(t.hover)
+      .child(div().truncate().text_color(c ?? t.foreground).child(this.banner.text));
+  }
+
   problem(t, error, login = false) {
     const tip = hint(error.kind, this.cfg.host, login);
     return v_flex().gap(4).p(10).rounded(7).border_1().border_color(t.blocked ?? t.border)
@@ -561,7 +608,7 @@ export default class GitlabMr extends View {
       .when(login && FIXABLE.has(error.kind), (el) => el
         .child(h_flex().gap(8).items_center().pt(4)
           .child(div().flex_none().text_size(11.5).text_color(t.dim).child("Host"))
-          .child(h_flex().w(260).h(28).flex_none().px(8).items_center().rounded(6).border_1().border_color(t.border).bg(t.background)
+          .child(h_flex().flex_1().min_w(0).max_w(260).h(28).px(8).items_center().rounded(6).border_1().border_color(t.border).bg(t.background)
             .child(Input.new(this.hostInput).flex_1().h_full().text_size(12).text_color(t.foreground)))
           .child(this.button(t, "b-login", "Log in", "l", (cx) => this.login(cx))))
         .when(Boolean(this.loginStarted), (el) => el.child(div().text_size(11.5).text_color(t.accent).child("Finish the login in the new tab, then press r here (or reopen this popup)"))));
@@ -577,7 +624,9 @@ export default class GitlabMr extends View {
     return [
       h_flex().gap(8).items_center()
         .child(div().text_size(15).font_semibold().text_color(t.foreground).child(`Merge requests${this.list ? `  (${this.list.length})` : ""}`))
-        .when(Boolean(this.repo), (el) => el.child(div().px(6).rounded(5).bg(t.hover).text_size(11.5).text_color(t.foreground).child(this.repo))),
+        .when(Boolean(this.repo), (el) => el.child(div().px(6).rounded(5).bg(t.hover).text_size(11.5).text_color(t.foreground).child(this.repo)))
+        // A panel stays open: reading again is a button, and r once the keyboard is off the filter.
+        .when(!this.popup, (el) => el.child(div().flex_1()).child(this.button(t, "b-reload", "Reload", "r", (cx) => cx.spawn(async (cx) => this.loadList(cx))))),
       h_flex().h(36).flex_none().px(10).items_center().rounded(9).border_1().border_color(t.accent).bg(t.background)
         .child(Input.new(this.input).flex_1().h_full().text_size(12.8).text_color(t.foreground)),
       ...(this.listError ? [this.problem(t, this.listError, true)] : []),
@@ -585,22 +634,22 @@ export default class GitlabMr extends View {
       ...(this.hostNote ? [div().text_size(11.5).text_color(t.blocked ?? t.foreground).child(this.hostNote)] : []),
       ...(!rows.length && this.listError ? [] : [!rows.length
         ? div().h(30).text_color(t.dim).child(empty)
-        // Popups size to content: the list needs a definite height or it collapses to 0.
-        : v_flex().id("mr-list").h(Math.min(LIST_ROWS, rows.length) * ROW).overflow_y_scrollbar().track_scroll(this.scroll).children(
+        // Popups size to content: the list needs a definite height or it collapses to 0. A panel's list takes what's left.
+        : v_flex().id("mr-list").map((el) => this.popup ? el.h(Math.min(LIST_ROWS, rows.length) * ROW) : el.flex_1().min_h(0)).overflow_y_scrollbar().track_scroll(this.scroll).children(
           rows.map((mr, i) => h_flex().id(`mr-${i}`).flex_none().h(ROW).px(10).gap(10).items_center().rounded(7).cursor_pointer()
             .when(i === this.at, (el) => el.bg(t.hover))
             .hover((s) => s.bg(t.hover))
             .on_hover((hovered, cx) => { if (hovered && this.at !== i) { this.at = i; cx.notify(); } })
             .on_click((_e, cx) => this.openMr(mr, cx))
             .child(v_flex().flex_1().min_w(0).gap(2)
-              .child(div().truncate().text_color(t.foreground).child(mr.title))
+              .child(h_flex().gap(6).items_center().child(this.badge(t, mr)).child(div().flex_1().min_w(0).truncate().text_color(t.foreground).child(mr.title)))
               .child(div().truncate().text_size(11).text_color(t.dim).child([
                 mr.references?.full, `${mr.source_branch} → ${mr.target_branch}`, mr.author?.username,
-                mr.why.includes("review") ? "review requested" : "", mr.draft ? "draft" : "", ago(mr.updated_at, now),
+                mr.why.includes("review") ? "review requested" : "", ago(mr.updated_at, now),
               ].filter(Boolean).join(" · "))))
-            .child(div().flex_none().text_size(11).text_color(mr.detailed_merge_status === "mergeable" ? t.ansi2 : t.dim).child(mr.detailed_merge_status ?? ""))))]),
-      div().text_size(11).text_color(t.dim).child(this.loginShown() ? `l log in · r try again${rows.length ? " · ↑↓ move · Enter open" : ""} · Esc close`
-        : `↑↓ move · Enter open · Ctrl+R ${this.repo ? "all repos" : "only the focused pane's repo"} · Esc close`),
+            .child(div().flex_none().text_size(11).text_color(mr.detailed_merge_status === "mergeable" ? t.ansi2 : t.dim).child(mr.state === "opened" ? mergeStatusText(mr.detailed_merge_status) : ""))))]),
+      div().text_size(11).text_color(t.dim).child((this.loginShown(true) ? `l log in · r try again${rows.length ? " · ↑↓ move · Enter open" : ""}`
+        : `↑↓ move · Enter open · Ctrl+R ${this.repo ? "all repos" : "only the focused pane's repo"}`) + (this.popup ? " · Esc close" : "")),
     ];
   }
 
@@ -612,17 +661,19 @@ export default class GitlabMr extends View {
     const counts = d ? ["", d.pipe?.status ?? "none", d.commits.length, d.files.length, open ? `${open}/${d.threads.length}` : d.threads.length] : [];
     return [
       v_flex().gap(2)
-        .child(div().text_size(15).font_semibold().text_color(t.foreground).truncate().child(mr.title))
-        .child(div().text_size(11.5).text_color(t.dim).truncate().child([mr.references?.full, `${mr.source_branch} → ${mr.target_branch}`, mr.author?.username, mr.state].filter(Boolean).join(" · "))),
+        .child(h_flex().gap(8).items_center().child(this.badge(t, mr)).child(div().flex_1().min_w(0).text_size(15).font_semibold().text_color(t.foreground).truncate().child(mr.title)))
+        .child(div().text_size(11.5).text_color(t.dim).truncate().child([mr.references?.full, `${mr.source_branch} → ${mr.target_branch}`, mr.author?.username].filter(Boolean).join(" · "))),
+      ...(this.banner?.id === this.mrKey() ? [this.renderBanner(t)] : []),
       h_flex().gap(4).children(TABS.map((name, i) => h_flex().id(`tab-${i}`).h(26).px(10).gap(6).items_center().rounded(6).cursor_pointer()
         .when(i === this.tab, (el) => el.bg(t.hover))
         .hover((s) => s.bg(t.hover))
         .on_click((_e, cx) => { this.tab = i; this.sub = null; this.confirm = null; this.editing = null; this.handle.focus(); cx.notify(); })
         .child(div().text_color(i === this.tab ? t.foreground : t.dim).child(name))
         .when(counts[i] !== "" && counts[i] !== undefined, (el) => el.child(div().text_size(11).text_color(i === 4 && open ? t.blocked ?? t.accent : t.dim).child(String(counts[i])))))),
-      v_flex().id("mr-body").h(BODY).flex_none().border_t(1).border_color(t.border).pt(8).children(
+      v_flex().id("mr-body").map((el) => this.popup ? el.h(BODY).flex_none() : el.flex_1().min_h(0)).border_t(1).border_color(t.border).pt(8).children(
         !d ? [div().text_color(t.dim).child("Loading…")]
-          : !d.loaded ? [this.problem(t, d.error, true)]
+          // One host field on screen: side by side, the list's box has it when both are up.
+          : !d.loaded ? [this.problem(t, d.error, !(this.wide() && this.loginShown(true)))]
           : [this.renderTab(t)],
       ),
       div().h(18).text_size(12).truncate()
@@ -683,7 +734,8 @@ export default class GitlabMr extends View {
         a.approvals_left ? `${a.approvals_left} more needed` : "",
         a.user_has_approved ? "you approved" : "",
       ].filter(Boolean).join(" · ")))
-      .child(field("Merge status", `${m.detailed_merge_status ?? m.merge_status ?? "unknown"}${m.has_conflicts ? " · has conflicts" : ""}${m.draft ? " · draft" : ""}${m.merge_error ? ` · ${m.merge_error}` : ""}`))
+      // Only an open MR has a merge status worth reading; the badge says the rest.
+      .when(opened, (el) => el.child(field("Merge status", `${m.detailed_merge_status ? mergeStatusText(m.detailed_merge_status) : m.merge_status ?? "unknown"}${m.has_conflicts ? " · has conflicts" : ""}${m.draft ? " · draft" : ""}${m.merge_error ? ` · ${m.merge_error}` : ""}`)))
       .child(field("Pipeline", d.pipe ? `${d.pipe.status} (#${d.pipe.id})` : "none"))
       .child(h_flex().gap(6).pt(4).flex_wrap()
         .when(opened, (el) => el

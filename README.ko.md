@@ -16,7 +16,7 @@
 | [`updates/`](updates/RECIPE.md) | mod | 이 repo의 새 버전이 나오면 toast로 알립니다 (하루 한 번 확인). 레이아웃에 0px 칸이 하나 필요합니다 |
 | [`installed/`](installed/RECIPE.md) | mod | 사이드바의 `Mods` 줄에서 이 repo로 설치한 mod 목록을 엽니다. 버전과 쓰는 곳을 보여 주고, 버튼으로 agent를 띄워 mod 하나를 업데이트하거나 지웁니다 (제안 키 `alt-m`) |
 | [`handoffs/`](handoffs/RECIPE.md) | mod | 에이전트 handoff 문서(`~/.claude/handoffs`)를 최신순으로 미리보기와 함께 보여 주는 팝업. Enter로 그 repo 폴더에서 agent를 띄워 이어서 진행하고, Ctrl+O로 문서 전체를 Viewer pane에서 읽습니다 (제안 키 `ctrl-shift-h`) |
-| [`gitlab-mr/`](gitlab-mr/RECIPE.md) | mod | 내가 리뷰하거나 연 GitLab MR을 프로젝트에 관계없이 보여 주는 팝업. pipeline, 커밋, diff, 리뷰 thread를 읽고, 브라우저 없이 답글·resolve·approve·merge·rebase·close를 합니다 (제안 키 `ctrl-shift-g`) |
+| [`gitlab-mr/`](gitlab-mr/RECIPE.md) | mod | 내가 리뷰하거나 연 GitLab MR을 프로젝트에 관계없이 보여 주는 팝업 또는 pane 옆 panel. pipeline, 커밋, diff, 리뷰 thread를 읽고, 브라우저 없이 답글·resolve·approve·merge·rebase·close를 합니다 (제안 키 `ctrl-shift-g`) |
 
 버전별 변경 내역은 [`CHANGELOG.md`](CHANGELOG.md)에 있습니다.
 
