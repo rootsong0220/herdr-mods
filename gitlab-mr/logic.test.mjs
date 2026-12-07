@@ -1,6 +1,6 @@
 // node gitlab-mr/logic.test.mjs
 import assert from "node:assert/strict";
-import { mergeLists, filterMrs, remotePath, sortThreads, diffRows, countLines, contextOf, outdated, logTail, stagesOf, classify, apiMessage } from "./mods/gitlab-mr/logic.js";
+import { mergeLists, filterMrs, remotePath, sortThreads, diffRows, countLines, contextOf, outdated, logTail, stagesOf, classify, apiMessage, cleanHost, withHost } from "./mods/gitlab-mr/logic.js";
 
 const mr = (id, updated, full, extra = {}) => ({ id, updated_at: updated, references: { full }, title: `t${id}`, source_branch: "b", author: { username: "u" }, ...extra });
 const both = mergeLists([mr(1, "2026-01-01", "g/a!1"), mr(2, "2026-01-03", "g/b!2")], [mr(2, "2026-01-03", "g/b!2"), mr(3, "2026-01-02", "g/a!3")]);
@@ -58,6 +58,9 @@ assert.equal(classify(null).kind, "missing");
 assert.equal(classify(null, new Error("`herdr.exec`: cannot run glab: No such file or directory (os error 2)")).kind, "missing");
 assert.deepEqual(classify(null, new Error("`herdr.exec`: cannot run glab: Argument list too long (os error 7)")),
   { kind: "other", message: "`herdr.exec`: cannot run glab: Argument list too long (os error 7)" }, "too long a reply isn't 'glab missing'");
+assert.deepEqual(classify(null, new Error("`herdr.exec`: cannot run env: No such file or directory (os error 2)")),
+  { kind: "other", message: "`herdr.exec`: cannot run env: No such file or directory (os error 2)" }, "env missing isn't glab missing");
+assert.equal(classify({ code: 127, stdout: "", stderr: "env: 'glab': No such file or directory\nenv: use -[v]S to pass options in shebang lines" }).kind, "missing", "env couldn't find glab");
 assert.equal(classify({ code: 1, stdout: '{"message":"401 Unauthorized"}', stderr: "glab: 401 Unauthorized (HTTP 401)" }).kind, "auth");
 assert.equal(classify({ code: 1, stdout: "", stderr: 'Get "http://h/api/v4/user": dial tcp 10.0.0.1:80: connect: connection refused' }).kind, "network");
 assert.deepEqual(classify({ code: 1, stdout: '{"message":"405 Method Not Allowed"}', stderr: "glab: 405 Method Not Allowed (HTTP 405)" }), { kind: "gitlab", message: "405 Method Not Allowed" });
@@ -65,4 +68,17 @@ assert.equal(classify({ code: 1, stdout: '{"message":"404 Not found"}', stderr: 
 assert.equal(apiMessage('{"message":{"base":["Branch cannot be merged"]}}'), "base Branch cannot be merged");
 assert.equal(apiMessage('{"message":["a","b"]}'), "a; b");
 assert.equal(apiMessage("not json"), null);
+assert.equal(cleanHost("  https://gitlab.example.com/ "), "gitlab.example.com");
+assert.equal(cleanHost("HTTP://host:8181//"), "host:8181", "a port stays");
+assert.equal(cleanHost(""), "");
+assert.equal(cleanHost(null), "");
+
+assert.deepEqual(withHost(null, "h"), { text: '{\n  "gitlab_host": "h"\n}\n' }, "no file yet");
+assert.deepEqual(JSON.parse(withHost('{"agent":["codex"],"gitlab_host":"old"}', "new").text), { agent: ["codex"], gitlab_host: "new" }, "other keys kept");
+assert.deepEqual(withHost('{"gitlab_host":"h"}', "h"), { same: true });
+assert.deepEqual(withHost(null, ""), { same: true }, "nothing to clear");
+assert.deepEqual(JSON.parse(withHost('{"agent":["x"],"gitlab_host":"h"}', "").text), { agent: ["x"] }, "an empty host takes the key out");
+assert.equal(withHost("{oops", "h").error, "herdr-mods.json isn't valid JSON");
+assert.equal(withHost("[1]", "h").error, "herdr-mods.json isn't a JSON object");
+assert.deepEqual(withHost("  \n", "h"), { text: '{\n  "gitlab_host": "h"\n}\n' }, "an empty file counts as {}");
 console.log("ok");

@@ -105,12 +105,15 @@ export function stagesOf(jobs) {
 export function classify(result, rejected) {
   if (!result) {
     const why = rejected?.message ?? String(rejected ?? "");
+    // glab is started through env to pass GITLAB_HOST: env missing isn't glab missing.
+    if (/cannot run (?!glab\b)\S+/i.test(why)) return { kind: "other", message: why };
     return !rejected || /os error 2\b|no such file or directory|not found on the host PATH/i.test(why)
       ? { kind: "missing", message: "glab is not installed or not on PATH" }
       : { kind: "other", message: why };
   }
   const api = apiMessage(result.stdout);
   const err = (result.stderr ?? "").trim();
+  if (result.code === 127 && /\bglab\b.*no such file or directory/i.test(err)) return { kind: "missing", message: "glab is not installed or not on PATH" };
   if (/\b401\b|unauthorized|not authenticated|no token|authentication/i.test(err + " " + (api ?? ""))) return { kind: "auth", message: api ?? err };
   if (/dial tcp|connection refused|no such host|i\/o timeout|deadline exceeded|network is unreachable|timeout/i.test(err) && !api) return { kind: "network", message: err };
   if (/\b404\b/.test(err)) return { kind: "notfound", message: api ?? err };
@@ -132,4 +135,22 @@ export function apiMessage(stdout) {
 export function ago(iso, now) {
   const m = Math.floor((now - Date.parse(iso)) / 60000);
   return Number.isNaN(m) ? "" : m < 1 ? "just now" : m < 60 ? `${m}m ago` : m < 1440 ? `${Math.floor(m / 60)}h ago` : `${Math.floor(m / 1440)}d ago`;
+}
+
+// A host as typed, made fit for glab's --hostname: spaces, an http(s):// scheme and trailing slashes taken off. A port stays (glab decides).
+export const cleanHost = (s) => (s ?? "").trim().replace(/^https?:\/\//i, "").replace(/\/+$/, "");
+
+// herdr-mods.json's text (null when the file doesn't exist) with gitlab_host set to host, or taken out for "".
+// Every other key is kept: the file is shared with other mods. { same } when nothing changes, { error } when the file isn't a JSON object.
+export function withHost(text, host) {
+  let cfg = {};
+  if (text !== null && text.trim()) {
+    try { cfg = JSON.parse(text); } catch { return { error: "herdr-mods.json isn't valid JSON" }; }
+    if (!cfg || typeof cfg !== "object" || Array.isArray(cfg)) return { error: "herdr-mods.json isn't a JSON object" };
+  }
+  if ((cfg.gitlab_host ?? "") === host) return { same: true };
+  const next = { ...cfg };
+  if (host) next.gitlab_host = host;
+  else delete next.gitlab_host;
+  return { text: JSON.stringify(next, null, 2) + "\n" };
 }

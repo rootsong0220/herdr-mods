@@ -5,10 +5,10 @@
 
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, TextareaState, Textarea, ScrollHandle } from "gpui-base";
-import { appHome, checking, closeOverlay, exec, focused, home, props, readTextFile, run, settings, theme } from "herdr";
+import { appHome, checking, closeOverlay, exec, focused, home, props, readTextFile, run, settings, theme, window, writeTextFile } from "herdr";
 import { exists } from "fs/promises";
 import { createHash } from "crypto";
-import { mergeLists, filterMrs, refPath, remotePath, sortThreads, diffRows, countLines, contextOf, outdated, logTail, stagesOf, classify, ago } from "./logic.js";
+import { mergeLists, filterMrs, refPath, remotePath, sortThreads, diffRows, countLines, contextOf, outdated, logTail, stagesOf, classify, ago, cleanHost, withHost } from "./logic.js";
 
 const TABS = ["Overview", "Pipeline", "Commits", "Changes", "Discussions"];
 const ROW = 44;
@@ -31,12 +31,15 @@ const firstLine = (s) => (s ?? "").split("\n").find((l) => l.trim())?.trim() ?? 
 // Only a write may succeed with an empty body.
 async function glab(host, endpoint, { method, fields, raw, want } = {}) {
   const args = ["api"];
-  if (host) args.push("--hostname", host);
+  // glab 1.116 refuses host:port in --hostname but takes it from GITLAB_HOST. exec has no env option, so env sets it;
+  // Windows has no env and keeps --hostname (no port there).
+  const viaEnv = host && window()?.platform !== "windows";
+  if (host && !viaEnv) args.push("--hostname", host);
   if (method) args.push("-X", method);
   for (const [k, v] of Object.entries(fields ?? {})) args.push(typeof v === "string" ? "-f" : "-F", `${k}=${v}`);
   args.push(endpoint);
   let rejected = null;
-  const r = await exec("glab", args, { timeout: TIMEOUT_MS }).catch((e) => { rejected = e; return null; });
+  const r = await (viaEnv ? exec("env", [`GITLAB_HOST=${host}`, "glab", ...args], { timeout: TIMEOUT_MS }) : exec("glab", args, { timeout: TIMEOUT_MS })).catch((e) => { rejected = e; return null; });
   if (!r || r.code !== 0) return { error: classify(r, rejected) };
   if (raw) return { data: r.stdout };
   if (!r.stdout.trim()) return method ? { data: {} } : { error: { kind: "other", message: "GitLab sent an empty response" } };
@@ -55,10 +58,17 @@ const PROBLEM = {
   other: "glab failed",
 };
 
-function hint(kind, host) {
+// Errors the login box can fix: a refused login, or a host that can't be reached (often the wrong host or a missing port).
+const FIXABLE = new Set(["auth", "network"]);
+
+function hint(kind, host, login) {
   if (kind === "missing") return "Install the GitLab CLI (glab) and make sure it's on the PATH Herdr was started with.";
-  if (kind === "auth") return `Run glab auth login for ${host || "glab's default host"}, or start Herdr where GITLAB_TOKEN is set. ` +
+  if (kind === "auth" && !login) return `Run glab auth login for ${host || "glab's default host"}, or start Herdr where GITLAB_TOKEN is set. ` +
     "If your GitLab isn't glab's default host, set gitlab_host in <Herdr home>/herdr-mods.json.";
+  if (kind === "auth") return "Log in (l, or Enter in the host box) runs glab auth login for the host below in a new tab " +
+    "and saves it as gitlab_host in <Herdr home>/herdr-mods.json; glab keeps the token in its own config. Leave the host empty and glab asks for it. " +
+    "Or start Herdr where GITLAB_TOKEN is set.";
+  if (kind === "network" && login) return `Check the network, or fix the host below (with its port, e.g. gitlab.example.com:8080) and log in again. Now: ${host || "glab's default host"}.`;
   if (kind === "network") return `Check the network and the host (${host || "glab's default host"}).`;
   return "";
 }
@@ -94,11 +104,15 @@ export default class GitlabMr extends View {
     this.input.on("change", (_e, cx) => { this.filter = this.input.value(); this.at = 0; this.scroll.scroll_to_item(0); cx.notify(); });
     this.input.on("submit", (_e, cx) => this.openMr(this.rows()[this.at], cx));
     this.input.focus();
+    this.hostInput = InputState.new({ placeholder: "gitlab.example.com" });
+    this.hostInput.on("submit", (_e, cx) => this.login(cx));
+    this.hostInput.on("focus", () => { this.hostFocused = true; });
+    this.hostInput.on("blur", () => { this.hostFocused = false; });
     this.handle = cx.focus_handle();
     if (checking()) return;
     // Opening the popup can take focus back from the first call.
-    cx.timer.after(600, () => { if (!this.mr) this.input.focus(); });
-    cx.spawn(async (cx) => { await this.loadConfig(); await this.loadList(cx); });
+    cx.timer.after(600, () => this.settleFocus());
+    cx.spawn(async (cx) => { await this.loadConfig(); this.hostInput.set_value(this.cfg.host ?? ""); await this.loadList(cx); });
   }
 
   async loadConfig() {
@@ -119,7 +133,7 @@ export default class GitlabMr extends View {
     this.listError = null;
     const me = await this.api("user", { want: "object" });
     if (seq !== this.listSeq) return;
-    if (me.error) { this.listError = me.error; this.list = []; return cx.notify(); }
+    if (me.error) { this.listError = me.error; this.list = []; this.settleFocus(); return cx.notify(); }
     this.me = me.data;
     const [review, mine] = await Promise.all([
       this.api(`merge_requests?scope=all&state=opened&reviewer_username=${enc(this.me.username)}&per_page=100`, { want: "array" }),
@@ -128,10 +142,70 @@ export default class GitlabMr extends View {
     if (seq !== this.listSeq) return;
     this.listError = review.error ?? mine.error ?? null;
     this.list = mergeLists(review.data, mine.data);
+    this.settleFocus();
     cx.notify();
   }
 
   rows() { return filterMrs(this.list ?? [], this.filter, this.repo); }
+
+  // Whether the screen shows the login box: any of the list's reads refused, or an MR that didn't load for it. l and r follow the same rule.
+  loginShown() { return this.mr ? Boolean(this.d && !this.d.loaded && FIXABLE.has(this.d.error?.kind)) : FIXABLE.has(this.listError?.kind); }
+
+  // The filter would take l and r as typing: while the list shows the login box, the keyboard goes to the popup. The host field keeps it.
+  settleFocus() {
+    if (this.mr || (this.hostFocused && this.loginShown())) return;
+    if (this.loginShown()) this.handle.focus();
+    else this.input.focus();
+  }
+
+  // Drafts and running writes, per GitLab host and MR: the same MR id on another host is another MR.
+  mrKey(mr = this.mr) { return `${this.cfg.host ?? ""} ${mr.id}`; }
+
+  // glab asks for the token in its own prompt, in a terminal: a token typed into the popup would travel as a process argument.
+  // The host isn't secret, so it goes as one, and is kept as gitlab_host for the next calls.
+  login(cx) {
+    const host = cleanHost(this.hostInput.value());
+    run("terminal.open", { argv: ["glab", "auth", "login", ...(host ? ["--hostname", host] : [])], folder: this.home, place: "tab", name: "glab login" });
+    if (host !== (this.cfg.host ?? "")) this.switchHost(host);
+    this.loginStarted = true;
+    this.hostNote = null;
+    // So the r that follows reloads instead of going into the host box.
+    this.handle.focus();
+    cx.notify();
+    cx.spawn(async (cx) => { this.hostNote = await this.saveHost(host); cx.notify(); });
+  }
+
+  // What was read from the old host goes: reads still on their way are dropped, the open MR closes, and the list waits for r
+  // with the login box. Drafts stay under the old host's keys.
+  switchHost(host) {
+    const error = this.mr ? this.d?.error : this.listError;
+    this.cfg.host = host || null;
+    this.listSeq++;
+    this.detailSeq++;
+    this.mr = null;
+    this.d = null;
+    this.sub = null;
+    this.confirm = null;
+    this.editing = null;
+    this.msg = null;
+    this.dirty = false;
+    this.me = null;
+    this.list = [];
+    this.listError = error;
+    this.at = 0;
+  }
+
+  // gitlab_host into herdr-mods.json, other mods' keys left as they are. A file changed meanwhile, unreadable or not JSON is not written: the reason comes back.
+  async saveHost(host) {
+    if (checking()) return null;
+    const path = `${appHome()}/herdr-mods.json`;
+    let old;
+    try { old = await readTextFile(path); } catch (e) { return `gitlab_host not saved: ${e?.message ?? e}`; }
+    const next = withHost(old, host);
+    if (next.error) return `gitlab_host not saved: ${next.error}`;
+    if (next.same) return null;
+    return writeTextFile(path, next.text, old).then(() => null, (e) => `gitlab_host not saved: ${e?.message ?? e}`);
+  }
 
   // The focused pane's repo, from its origin remote; on again turns it off.
   async toggleRepo(cx) {
@@ -217,22 +291,24 @@ export default class GitlabMr extends View {
   // Taken synchronously, so a second press before the write starts is refused.
   act(cx, label, endpoint, opts, done, after) {
     const mr = this.mr;
-    if (!mr || this.busy.has(mr.id)) return;
-    this.busy.set(mr.id, label);
+    if (!mr) return;
+    const id = this.mrKey(mr);
+    if (this.busy.has(id)) return;
+    this.busy.set(id, label);
     this.msg = null;
     cx.notify();
     cx.spawn(async (cx) => {
       const r = await this.api(endpoint, opts);
-      const here = this.mr?.id === mr.id;
+      const here = Boolean(this.mr) && this.mrKey() === id;
       if (!r.error) this.dirty = true;
       if (here) this.msg = r.error ? { bad: true, text: `${label} failed: ${r.error.message}` } : { bad: false, text: done };
       after?.(!r.error, here);
       // The MR stays busy until the reload shows the write's result: a second press before it would act on the old state (Approve twice).
       if (here && !r.error) {
-        try { await this.loadDetail(cx); } finally { this.busy.delete(mr.id); }
+        try { await this.loadDetail(cx); } finally { this.busy.delete(id); }
         return cx.notify();
       }
-      this.busy.delete(mr.id);
+      this.busy.delete(id);
       if (!this.mr && this.dirty) { this.dirty = false; return this.loadList(cx); }
       cx.notify();
     });
@@ -254,7 +330,7 @@ export default class GitlabMr extends View {
   // Merge and close ask first. What they'll act on is fixed here, as shown: a refresh before Enter that changes it asks again.
   ask(cx, kind) {
     const m = this.d.mr;
-    if (this.busy.has(this.mr.id)) return;
+    if (this.busy.has(this.mrKey())) return;
     if (kind === "merge") this.mergeOpts = this.defaultMerge();
     this.confirm = { kind, project_id: m.project_id, iid: m.iid, sha: m.sha, state: m.state };
     cx.notify();
@@ -264,7 +340,7 @@ export default class GitlabMr extends View {
   // its last read failed, or the action is no longer allowed.
   confirmed(cx) {
     // A write still running on this MR: keep the row so Enter can be pressed again once it's done.
-    if (this.busy.has(this.mr?.id)) return null;
+    if (this.mr && this.busy.has(this.mrKey())) return null;
     const c = this.confirm;
     const m = this.d?.loaded ? this.d.mr : null;
     this.confirm = null;
@@ -337,13 +413,13 @@ export default class GitlabMr extends View {
   // Thread id, or "new" for a comment on the MR itself. The draft is kept per MR and thread until it's sent.
   edit(cx, thread) {
     this.editing = thread ?? "new";
-    this.draft(`${this.mr.id}:${this.editing}`).focus();
+    this.draft(`${this.mrKey()}:${this.editing}`).focus();
     cx.notify();
   }
 
   send(cx) {
     const target = this.editing;
-    const key = `${this.mr.id}:${target}`;
+    const key = `${this.mrKey()}:${target}`;
     const state = this.drafts.get(key);
     const body = state?.value() ?? "";
     // Ctrl+Enter can arrive as the textarea's submit and as a key: act takes the MR's busy slot before either can start a second write.
@@ -384,8 +460,18 @@ export default class GitlabMr extends View {
     const ctrl = e.modifiers.control || e.modifiers.platform;
     if (k === "escape") { cx.stop_propagation(); return this.back(cx); }
     if (!this.mr) {
+      // Typing in the login box's host field.
+      if (this.hostFocused && this.loginShown()) return;
       if (ctrl && k === "r") { cx.stop_propagation(); return void cx.spawn(async (cx) => this.toggleRepo(cx)); }
       const rows = this.rows();
+      // Only with the keyboard on the popup itself: in the filter these are letters.
+      if (this.handle.is_focused()) {
+        if (this.loginShown() && (k === "l" || k === "r")) {
+          cx.stop_propagation();
+          return k === "l" ? this.login(cx) : void cx.spawn(async (cx) => this.loadList(cx));
+        }
+        if (k === "enter" && rows.length) { cx.stop_propagation(); return this.openMr(rows[this.at], cx); }
+      }
       if (!rows.length || (k !== "down" && k !== "up")) return;
       this.at = (this.at + (k === "down" ? 1 : rows.length - 1)) % rows.length;
       this.scroll.scroll_to_item(this.at);
@@ -398,10 +484,13 @@ export default class GitlabMr extends View {
       return;
     }
     if (!this.d) return;
+    // Typing in the login box's host field.
+    if (this.hostFocused && this.loginShown()) return;
     cx.stop_propagation();
     if (k === "tab") { this.tab = (this.tab + (e.modifiers.shift ? TABS.length - 1 : 1)) % TABS.length; this.sub = null; this.confirm = null; this.bodyScroll.scroll_to_item(0); return cx.notify(); }
     if (k === "o" && !this.sub) return cx.open_url(this.d.mr.web_url);
     if (k === "r" && !this.confirm) { this.msg = null; return void cx.spawn(async (cx) => this.loadDetail(cx)); }
+    if (k === "l" && this.loginShown()) return this.login(cx);
     if (this.confirm) {
       const o = this.mergeOpts;
       if (k === "enter") return this.confirm.kind === "merge" ? this.merge(cx) : this.close(cx);
@@ -463,12 +552,19 @@ export default class GitlabMr extends View {
       .child(label).when(Boolean(key), (el) => el.child(div().text_size(10.5).text_color(t.dim).child(key)));
   }
 
-  problem(t, error) {
-    const tip = hint(error.kind, this.cfg.host);
+  problem(t, error, login = false) {
+    const tip = hint(error.kind, this.cfg.host, login);
     return v_flex().gap(4).p(10).rounded(7).border_1().border_color(t.blocked ?? t.border)
       .child(div().font_semibold().text_color(t.blocked ?? t.foreground).child(PROBLEM[error.kind] ?? PROBLEM.other))
       .child(div().text_size(12).text_color(t.foreground).child(error.message || ""))
-      .when(Boolean(tip), (el) => el.child(div().text_size(11.5).text_color(t.dim).child(tip)));
+      .when(Boolean(tip), (el) => el.child(div().text_size(11.5).text_color(t.dim).child(tip)))
+      .when(login && FIXABLE.has(error.kind), (el) => el
+        .child(h_flex().gap(8).items_center().pt(4)
+          .child(div().flex_none().text_size(11.5).text_color(t.dim).child("Host"))
+          .child(h_flex().w(260).h(28).flex_none().px(8).items_center().rounded(6).border_1().border_color(t.border).bg(t.background)
+            .child(Input.new(this.hostInput).flex_1().h_full().text_size(12).text_color(t.foreground)))
+          .child(this.button(t, "b-login", "Log in", "l", (cx) => this.login(cx))))
+        .when(Boolean(this.loginStarted), (el) => el.child(div().text_size(11.5).text_color(t.accent).child("Finish the login in the new tab, then press r here (or reopen this popup)"))));
   }
 
   renderList(t) {
@@ -484,8 +580,9 @@ export default class GitlabMr extends View {
         .when(Boolean(this.repo), (el) => el.child(div().px(6).rounded(5).bg(t.hover).text_size(11.5).text_color(t.foreground).child(this.repo))),
       h_flex().h(36).flex_none().px(10).items_center().rounded(9).border_1().border_color(t.accent).bg(t.background)
         .child(Input.new(this.input).flex_1().h_full().text_size(12.8).text_color(t.foreground)),
-      ...(this.listError ? [this.problem(t, this.listError)] : []),
+      ...(this.listError ? [this.problem(t, this.listError, true)] : []),
       ...(this.repoNote ? [div().text_size(11.5).text_color(t.blocked ?? t.dim).child(this.repoNote)] : []),
+      ...(this.hostNote ? [div().text_size(11.5).text_color(t.blocked ?? t.foreground).child(this.hostNote)] : []),
       ...(!rows.length && this.listError ? [] : [!rows.length
         ? div().h(30).text_color(t.dim).child(empty)
         // Popups size to content: the list needs a definite height or it collapses to 0.
@@ -502,7 +599,8 @@ export default class GitlabMr extends View {
                 mr.why.includes("review") ? "review requested" : "", mr.draft ? "draft" : "", ago(mr.updated_at, now),
               ].filter(Boolean).join(" · "))))
             .child(div().flex_none().text_size(11).text_color(mr.detailed_merge_status === "mergeable" ? t.ansi2 : t.dim).child(mr.detailed_merge_status ?? ""))))]),
-      div().text_size(11).text_color(t.dim).child(`↑↓ move · Enter open · Ctrl+R ${this.repo ? "all repos" : "only the focused pane's repo"} · Esc close`),
+      div().text_size(11).text_color(t.dim).child(this.loginShown() ? `l log in · r try again${rows.length ? " · ↑↓ move · Enter open" : ""} · Esc close`
+        : `↑↓ move · Enter open · Ctrl+R ${this.repo ? "all repos" : "only the focused pane's repo"} · Esc close`),
     ];
   }
 
@@ -510,7 +608,7 @@ export default class GitlabMr extends View {
     const mr = this.d?.mr ?? this.mr;
     const d = this.d;
     const open = d ? d.threads.filter((x) => x.open).length : 0;
-    const busy = this.busy.get(this.mr.id);
+    const busy = this.busy.get(this.mrKey());
     const counts = d ? ["", d.pipe?.status ?? "none", d.commits.length, d.files.length, open ? `${open}/${d.threads.length}` : d.threads.length] : [];
     return [
       v_flex().gap(2)
@@ -524,17 +622,18 @@ export default class GitlabMr extends View {
         .when(counts[i] !== "" && counts[i] !== undefined, (el) => el.child(div().text_size(11).text_color(i === 4 && open ? t.blocked ?? t.accent : t.dim).child(String(counts[i])))))),
       v_flex().id("mr-body").h(BODY).flex_none().border_t(1).border_color(t.border).pt(8).children(
         !d ? [div().text_color(t.dim).child("Loading…")]
-          : !d.loaded ? [this.problem(t, d.error)]
+          : !d.loaded ? [this.problem(t, d.error, true)]
           : [this.renderTab(t)],
       ),
       div().h(18).text_size(12).truncate()
-        .text_color(busy ? t.dim : this.msg?.bad ? t.blocked ?? t.foreground : t.ansi2 ?? t.foreground)
-        .child(busy ? `${busy}…` : this.msg?.text ?? (d?.error ? `Some of it didn't load: ${d.error.message}` : "")),
+        .text_color(busy ? t.dim : (this.msg ? this.msg.bad : Boolean(this.hostNote)) ? t.blocked ?? t.foreground : t.ansi2 ?? t.foreground)
+        .child(busy ? `${busy}…` : this.msg?.text ?? this.hostNote ?? (d?.error ? `Some of it didn't load: ${d.error.message}` : "")),
       div().text_size(11).text_color(t.dim).child(this.footer()),
     ];
   }
 
   footer() {
+    if (this.loginShown()) return "l log in · r try again · Esc back";
     if (this.editing) return "Ctrl+Enter send · Esc keep the draft and go back";
     if (this.confirm?.kind === "merge") return "s squash · d delete source branch · w when pipeline succeeds · Enter merge · Esc cancel";
     if (this.confirm) return "Enter close the merge request · Esc cancel";
@@ -731,12 +830,12 @@ export default class GitlabMr extends View {
   }
 
   renderEditor(t, target, title) {
-    const state = this.draft(`${this.mr.id}:${target}`);
+    const state = this.draft(`${this.mrKey()}:${target}`);
     return v_flex().flex_none().gap(6).p(8).rounded(7).border_1().border_color(t.accent)
       .child(div().text_size(11.5).text_color(t.dim).child(title))
       .child(Textarea.new(state).h(96).text_size(12.5).text_color(t.foreground))
       .child(h_flex().gap(6)
-        .child(this.button(t, "b-send", "Send", "Ctrl+Enter", (cx) => this.send(cx), !this.busy.has(this.mr.id)))
+        .child(this.button(t, "b-send", "Send", "Ctrl+Enter", (cx) => this.send(cx), !this.busy.has(this.mrKey())))
         .child(this.button(t, "b-cancel", "Cancel", "Esc", (cx) => { this.editing = null; this.handle.focus(); cx.notify(); })));
   }
 }
