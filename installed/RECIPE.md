@@ -2,6 +2,8 @@
 
 A `Mods` row in the sidebar and a popup listing the mods installed from this repo, with their version and what uses them. The selected row's buttons update or remove that one mod by starting your agent in a new tab with the right prompt.
 
+![Installed](preview.png)
+
 ## What you see
 
 - **The `Mods` row**, as a 33px block at the bottom of the sidebar, right above the shipped footer (`Settings`, `Add machine`), and styled like its rows:

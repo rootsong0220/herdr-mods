@@ -2,6 +2,8 @@
 
 A popup that lists your handoff documents (`~/.claude/handoffs/<repo>/*.md` and `~/.claude/handoffs/*.md`), newest first. Pick one and your agent starts in a new tab, in that repo's folder, asked to read the document and carry on. Or read the whole document first, in a Viewer pane beside the one you were in.
 
+![Handoffs](preview.png)
+
 ## What you see
 
 - A popup at the top of the window, 40px down, 760px wide, up to 80% of the window height. Its background is `popover`, with 18px padding, a 10px gap and 13px text.

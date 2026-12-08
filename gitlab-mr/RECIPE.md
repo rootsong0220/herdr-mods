@@ -2,6 +2,8 @@
 
 A popup, or a panel beside your panes, for the GitLab merge requests waiting on you: the ones where you're a reviewer and the ones you opened, from every project, open, merged or closed, a page at a time. Open one to read it, check its pipeline, look through its commits and diffs, answer and resolve its discussion threads, approve it, and merge, rebase or close it, without going to the browser. Every call goes through `glab api`, so glab keeps the login and the host.
 
+![GitLab MR](preview.png)
+
 ## Requirements
 
 - **glab** (the GitLab CLI) on the `PATH` Herdr was started with, logged in to your GitLab. The response shapes were taken with glab 1.53 from GitLab 19.5.
