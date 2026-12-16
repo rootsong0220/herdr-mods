@@ -2,6 +2,13 @@
 
 Versions are git tags. The install and update prompts in the README take the latest one, the [`updates`](updates/RECIPE.md) mod announces new ones, and [`installed`](installed/RECIPE.md) shows which one each mod is at. Release with `scripts/release.sh <X.Y.Z>` after adding its section here.
 
+## v0.1.4 — 2026-12-16
+
+- `gitlab-mr`: a file's diff marks the words that changed. Removed and added lines get a light red or green background, and in each pair of a removed and an added line the changed words get a stronger one, as on GitLab. Lines that differ by more than half, or are over 20,000 characters, keep only the line background.
+- `gitlab-mr`: `Whole file` (f) in a diff shows the whole file at the MR's latest version, or at the commit's, with line numbers and the changed lines marked. A deleted file shows the version before it was deleted.
+- `gitlab-mr`: the one-letter keys in an MR work only without Ctrl, Alt or Shift, so Ctrl+F no longer opens the whole file.
+- The `gitlab-mr`, `handoffs` and `installed` RECIPEs show a screenshot.
+
 ## v0.1.3 — 2026-12-07
 
 - New mod `gitlab-mr`: the GitLab merge requests you opened or review, from every project, without the browser. Lists open, merged or closed MRs, scoped to All, Mine or Review requested, 50 a page, with GitLab's own search. An MR shows its overview, pipeline and job logs, commits (each with its changes), diffs, and review threads, with descriptions and comments rendered as markdown. Reply, resolve, approve, merge, rebase and close from it; merge and close ask first and refuse if the MR changed meanwhile. Runs `glab api`, so glab must be logged in; a refused login shows a host field and a `Log in` button that runs `glab auth login` in a new tab. Opens as a popup (`mod.open:gitlab-mr`) or, placed in a layout, as a panel beside the panes; its RECIPE has the layout node and a `layout.toggle` key.
