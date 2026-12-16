@@ -1,6 +1,6 @@
 // node gitlab-mr/logic.test.mjs
 import assert from "node:assert/strict";
-import { mergeLists, filterMrs, remotePath, sortThreads, diffRows, countLines, contextOf, outdated, logTail, stagesOf, classify, apiMessage, cleanHost, withHost, stateOf, mergeStatusText, absoluteLinks, splitResponse, pageInfo, mergeWindow, allPage, statusTone } from "./mods/gitlab-mr/logic.js";
+import { mergeLists, filterMrs, remotePath, sortThreads, diffRows, countLines, wordDiff, wordRows, literalMarkdown, looksBinary, contextOf, outdated, logTail, stagesOf, classify, apiMessage, cleanHost, withHost, stateOf, mergeStatusText, absoluteLinks, splitResponse, pageInfo, mergeWindow, allPage, statusTone } from "./mods/gitlab-mr/logic.js";
 
 const mr = (id, updated, full, extra = {}) => ({ id, updated_at: updated, references: { full }, title: `t${id}`, source_branch: "b", author: { username: "u" }, ...extra });
 const both = mergeLists([mr(1, "2026-01-01", "g/a!1"), mr(2, "2026-01-03", "g/b!2")], [mr(2, "2026-01-03", "g/b!2"), mr(3, "2026-01-02", "g/a!3")]);
@@ -27,6 +27,59 @@ const diff = "@@ -10,4 +10,5 @@ fun x()\n a\n-b\n+B\n+C\n c\n d\n\\ No newline a
 const rows = diffRows(diff);
 assert.deepEqual(rows.map((r) => [r.kind, r.old, r.new]), [["@@", null, null], [" ", 10, 10], ["-", 11, null], ["+", null, 11], ["+", null, 12], [" ", 12, 13], [" ", 13, 14], ["\\", null, null]]);
 assert.deepEqual(countLines(diff), { add: 2, del: 1 });
+
+// Changed words: ranges into each line, adjacent ones joined.
+const cut = (text, ranges) => ranges.map(([s, e]) => text.slice(s, e));
+const wd = (a, b) => { const r = wordDiff(a, b); return r && [cut(a, r.a), cut(b, r.b)]; };
+assert.deepEqual(wordDiff("the quick brown fox", "the slow brown fox"), { a: [[4, 9]], b: [[4, 8]] });
+assert.deepEqual(wd("one two three four five", "one 2 three 4 five"), [["two", "four"], ["2", "4"]], "each changed word on its own");
+assert.deepEqual(wd("설정을 배포 스크립트가 지운다", "설정을 배포 도구가 지운다"), [["스크립트가"], ["도구가"]], "Korean, by the words between spaces");
+assert.deepEqual(wd("call(a, b);", "call(a, b, c);"), [[], [", c"]], "only added: the old line has no range");
+assert.deepEqual(wd("    return x + 1;", "        return x + 1;"), [["    "], ["        "]], "a new indent is a change");
+assert.deepEqual(wd("ok 👍 fine then", "ok 👎 fine then"), [["👍"], ["👎"]], "a surrogate pair stays whole");
+assert.deepEqual(wd("same", "same"), [[], []]);
+assert.equal(wordDiff("aaa bbb ccc", "xxx yyy ccc"), null, "over half of the line changed: nothing worth pointing at");
+const many = (p) => Array.from({ length: 600 }, (_, i) => `${p}${i}`).join(" ");
+assert.equal(wordDiff(`same ${many("a")}`, `same ${many("b")}`), null, "too many words to compare");
+assert.deepEqual(wd(`${many("a")} x ${many("c")}`, `${many("a")} y ${many("c")}`), [["x"], ["y"]], "a long line with equal ends is still compared");
+const left = { cells: 5 };
+wordDiff("a b c d e f", "a x c d e f", left);
+assert.equal(left.cells, 4, "one word against one: one comparison");
+
+const pairs = (d, ...more) => wordRows(diffRows(d), ...more).map((r) => [r.text, r.marks ? cut(r.md, r.marks) : null]);
+assert.deepEqual(pairs("@@ -1,4 +1,5 @@\n-let a = 1;\n-let b = 2;\n+let a = 10;\n+let b = 20;\n+let c = 30;\n ctx\n-gone\n ctx"), [
+  ["@@ -1,4 +1,5 @@", null], ["-let a = 1;", ["1"]], ["-let b = 2;", ["2"]], ["+let a = 10;", ["10"]], ["+let b = 20;", ["20"]], ["+let c = 30;", null],
+  [" ctx", null], ["-gone", null], [" ctx", null],
+], "paired in order; the line left over has no marks; marks count the sign");
+assert.deepEqual(pairs("-a*b = one;\n+a*b = two;").map((r) => r[1]), [["one"], ["two"]], "marks are places in the escaped line");
+assert.deepEqual(pairs("-call(a, b);\n+call(a, b, c);").map((r) => r[1]), [null, ["\\, c"]], "nothing taken out: the old line stays plain");
+const long = (n, end) => `${"x".repeat(n)} ${end}`;
+assert.deepEqual(pairs(`-${long(19990, "fast")}\n+${long(19990, "slow")}`).map((r) => r[1]), [["fast"], ["slow"]]);
+assert.deepEqual(pairs(`-${long(20000, "fast")}\n+${long(20000, "slow")}`).map((r) => r[1]), [null, null], "a line too long to mark");
+const edge = (n) => pairs(`-${long(n - 5, "fast")}\n+${long(n - 5, "slow")}`).map((r) => Boolean(r[1]));
+assert.deepEqual(edge(20000), [true, true], "the limit counts the line without its sign");
+assert.deepEqual(edge(20001), [false, false]);
+assert.deepEqual(wordRows(diffRows("-let a = 1;\n+let a = 2;\n-let b = 3;\n+let b = 4;"), undefined, 2).map((r) => Boolean(r.marks)), [true, true, false, false], "rows past those drawn get no marks");
+assert.deepEqual(pairs("-let a = 1;\n ctx\n+let a = 2;").map((r) => r[1]), [null, null, null], "a context line between them: not a pair");
+assert.deepEqual(pairs("-let a = 1;\n+let a = 2;\n-let b = 3;\n+let b = 4;").map((r) => r[1]), [["1"], ["2"], ["3"], ["4"]], "a new run starts over");
+assert.deepEqual(pairs("-let a = 1;\n\\ No newline at end of file\n+let a = 2;").map((r) => r[1]), [["1"], null, ["2"]]);
+assert.deepEqual(pairs("-let a = 1;\n+let a = 2;\n-let b = 3;\n+let b = 4;", 100).map((r) => r[1]), [["1"], ["2"], null, null], "past the budget: no marks");
+
+// A line as Markdown that reads like the line, with each character's place in it.
+const lm = (text) => { const { md, at } = literalMarkdown(text); assert.equal(at.length, text.length + 1); return [md, at]; };
+assert.deepEqual(lm("+a*b"), ["\\+a\\*b", [0, 2, 3, 5, 6]]);
+assert.equal(lm("`x` [y](z) | # <b> &amp; ~ _ {1.}!")[0], "\\`x\\` \\[y\\]\\(z\\) \\| \\# \\<b\\> \\&amp\\; \\~ \\_ \\{1\\.\\}\\!");
+assert.deepEqual(lm("-  a b "), ["\\-\u00a0 a b\u00a0", [0, 2, 3, 4, 5, 6, 7, 8]], "runs and end spaces don't collapse; a single space can wrap");
+assert.deepEqual(lm("\tx\r"), ["\u00a0\u00a0\u00a0\u00a0x\u00a0", [0, 4, 5, 6]], "a tab, and a CR that doesn't end the line");
+assert.equal(lm("+\ta\tb")[0], "\\+\u00a0\u00a0\u00a0a\u00a0\u00a0\u00a0b", "tabs run to the next fourth column");
+assert.deepEqual(lm("한👍."), ["한👍\\.", [0, 1, 2, 3, 5]]);
+
+assert.equal(looksBinary("\x01\x02\x03\x04"), true, "binary without a NUL");
+assert.equal(looksBinary(`${"text ".repeat(4000)}\0`), true, "a NUL anywhere");
+assert.equal(looksBinary("a\tb\r\n\f\n한글 \x1b[31mred\x1b[0m and some more text\n"), false, "tabs, line ends and a few control characters are text");
+assert.equal(looksBinary("\t\r\n\t\r\n"), false);
+assert.equal(looksBinary("A\fB\f\f"), false, "form feeds are text");
+assert.equal(looksBinary(""), false);
 
 const diffs = [{ old_path: "x.kt", new_path: "x.kt", diff }];
 const H = "head1";

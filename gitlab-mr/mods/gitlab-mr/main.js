@@ -3,12 +3,12 @@
 // retry; commits; changed files with their diffs; and the discussion threads, which you can answer and
 // resolve. Every call is `glab api`, so glab holds the login and the host.
 
-import { View, div } from "gpui-kit";
-import { v_flex, h_flex, InputState, Input, TextareaState, Textarea, ScrollHandle, TextView } from "gpui-base";
+import { View, div, list } from "gpui-kit";
+import { v_flex, h_flex, InputState, Input, TextareaState, Textarea, ScrollHandle, Scrollbar, TextView } from "gpui-base";
 import { appHome, checking, closeOverlay, exec, focused, home, props, readTextFile, run, settings, theme, window, writeTextFile } from "herdr";
 import { exists } from "fs/promises";
 import { createHash } from "crypto";
-import { mergeLists, filterMrs, refPath, remotePath, sortThreads, diffRows, countLines, contextOf, outdated, logTail, stagesOf, classify, ago, cleanHost, withHost, stateOf, mergeStatusText, absoluteLinks, splitResponse, pageInfo, allPage, statusTone } from "./logic.js";
+import { mergeLists, filterMrs, refPath, remotePath, sortThreads, diffRows, countLines, wordRows, looksBinary, contextOf, outdated, logTail, stagesOf, classify, ago, cleanHost, withHost, stateOf, mergeStatusText, absoluteLinks, splitResponse, pageInfo, allPage, statusTone } from "./logic.js";
 
 const TABS = ["Overview", "Pipeline", "Commits", "Changes", "Discussions"];
 const ROW = 52;
@@ -26,6 +26,7 @@ const LIST_W = 340;
 const THREAD_ROWS = 5;
 const TRACE_LINES = 200;
 const DIFF_ROWS = 3000;
+const FILE_CHARS = 1000000;
 const TIMEOUT_MS = 30000;
 const DEFAULT_AGENT = ["claude"];
 const ACTIVE = new Set(["created", "waiting_for_resource", "preparing", "pending", "running", "scheduled"]);
@@ -445,7 +446,10 @@ export default class GitlabMr extends View {
     if (this.mr !== mr || seq !== this.detailSeq) return;
     const jobs = pipe ? await this.api(`projects/${pipeProject}/pipelines/${pipe.id}/jobs?per_page=100`, { want: "array" }) : { data: [] };
     if (this.mr !== mr || seq !== this.detailSeq) return;
-    const files = (diffs.data ?? []).map((f) => ({ ...f, ...countLines(f.diff) }));
+    // ref: the commit that has the whole file, or the one before the change for a deleted file. Kept with the diff it
+    // belongs to: r can bring a newer head while the diff stays on screen.
+    const refs = full.data?.diff_refs;
+    const files = (diffs.data ?? []).map((f) => ({ ...f, ...countLines(f.diff), ref: f.deleted_file ? refs?.base_sha : refs?.head_sha }));
     this.d = {
       mr: full.data ?? mr, loaded: Boolean(full.data), approvals: approvals.data, commits: commits.data ?? [], files, pipe,
       jobs: stagesOf(jobs.data).flatMap((s) => s.jobs).map((j) => ({ ...j, projectId: pipeProject })), threads: sortThreads(discussions.data),
@@ -469,6 +473,7 @@ export default class GitlabMr extends View {
     this.banner = null;
     if (this.editing) { this.editing = null; this.handle.focus(); }
     else if (this.confirm) this.confirm = null;
+    else if (this.sub?.whole) this.sub.whole = null;
     else if (this.sub?.kind === "commit" && this.sub.file) { this.sub.file = null; this.bodyScroll.scroll_to_item(this.sub.at); }
     else if (this.sub) { this.sub = null; this.bodyScroll.scroll_to_item(this.cur[this.tab]); }
     else if (this.mr) {
@@ -652,7 +657,7 @@ export default class GitlabMr extends View {
       // shortcut: one page of 100 files, as for the MR's own diffs.
       const r = await this.api(`projects/${project}/repository/commits/${c.id}/diff?per_page=100`, { want: "array" });
       if (this.sub !== sub) return;
-      sub.files = (r.data ?? []).map((f) => ({ ...f, ...countLines(f.diff) }));
+      sub.files = (r.data ?? []).map((f) => ({ ...f, ...countLines(f.diff), ref: f.deleted_file ? c.parent_ids?.[0] ?? `${c.id}^` : c.id }));
       sub.error = r.error;
       cx.notify();
     });
@@ -662,6 +667,51 @@ export default class GitlabMr extends View {
   openCommit(cx) {
     const { commit: c, file } = this.sub;
     cx.open_url(file ? `${c.web_url}#${anchor(file.new_path)}` : c.web_url);
+  }
+
+  // A changed file's diff. sub: the commit screen it opens in; none for the MR's Changes.
+  // Its words are compared and its marked lines made into Markdown here, once, and not while drawing: Herdr stops a render at about 50ms.
+  showDiff(cx, file, sub = { kind: "diff" }) {
+    sub.file = file;
+    this.sub = sub;
+    cx.notify();
+    cx.spawn(async (cx) => {
+      if (!file.rows) {
+        file.rows = wordRows(diffRows(file.diff), undefined, DIFF_ROWS);
+        file.added = new Set(file.rows.filter((r) => r.kind === "+").map((r) => r.new));
+      }
+      cx.notify();
+    });
+  }
+
+  // The open diff's whole file, after the change (a deleted one: before it), and back.
+  // shortcut: a push between the parallel reads of the MR and /diffs tints the wrong lines here too (see renderThreads); take both from /versions if that shows up.
+  toggleFile(cx) {
+    const sub = this.sub;
+    const f = sub?.file;
+    if (!f) return;
+    if (sub.whole) return this.back(cx);
+    const whole = { lines: null, note: null, error: null };
+    const project = this.d.mr.project_id;
+    sub.whole = whole;
+    cx.notify();
+    cx.spawn(async (cx) => {
+      const r = await this.api(`projects/${project}/repository/files/${enc(f.new_path)}/raw?ref=${enc(f.ref)}`, { raw: true });
+      if (this.sub?.whole !== whole) return;
+      const text = r.data ?? "";
+      whole.error = r.error;
+      whole.note = looksBinary(text) ? "This file is binary: open it in the browser"
+        : text.length > FILE_CHARS ? "This file is too large to show here: open it in the browser"
+        : !text ? "The file is empty" : null;
+      whole.lines = whole.note ? [] : text.replace(/\r?\n$/, "").split(/\r?\n/);
+      cx.notify();
+    });
+  }
+
+  // The file's own page at that commit; its place in the diff is openFile's and openCommit's.
+  openWhole(cx) {
+    const f = this.sub.file;
+    cx.open_url(`${this.d.mr.web_url.replace(/\/-\/merge_requests\/.*$/, "")}/-/blob/${f.ref}/${f.new_path.split("/").map(enc).join("/")}`);
   }
 
   async handOff() {
@@ -731,6 +781,8 @@ export default class GitlabMr extends View {
     }
     cx.stop_propagation();
     if (k === "tab") { this.tab = (this.tab + (e.modifiers.shift ? TABS.length - 1 : 1)) % TABS.length; this.sub = null; this.confirm = null; this.bodyScroll.scroll_to_item(0); return cx.notify(); }
+    // Ctrl+F, Alt+O and the like aren't these letters.
+    if (k.length === 1 && (ctrl || e.modifiers.alt || e.modifiers.shift)) return;
     if (k === "o" && !this.sub) return cx.open_url(this.d.mr.web_url);
     // Side by side, r and l also serve the list beside the MR, whose box shows them.
     if (k === "r" && !this.confirm) {
@@ -759,6 +811,8 @@ export default class GitlabMr extends View {
       return cx.notify();
     }
     const it = items[this.cur[this.tab]];
+    if (k === "f") return this.toggleFile(cx);
+    if (k === "o" && this.sub?.whole) return this.openWhole(cx);
     switch (`${TABS[this.tab]}:${k}`) {
       case "Overview:a": return this.approve(cx);
       case "Overview:m": return this.can("merge") && this.ask(cx, "merge");
@@ -768,10 +822,10 @@ export default class GitlabMr extends View {
       case "Pipeline:enter": return this.showLog(cx, it);
       case "Pipeline:t": return this.retry(cx, this.sub?.job ?? it);
       case "Commits:enter":
-        if (cs) { cs.file = cs.files[cs.at]; this.bodyScroll.scroll_to_item(0); return cx.notify(); }
+        if (cs) return this.showDiff(cx, cs.files[cs.at], cs);
         return this.sub ? undefined : this.showCommit(cx, it);
       case "Commits:o": return this.sub?.kind === "commit" && this.openCommit(cx);
-      case "Changes:enter": if (!it || this.sub) return; this.sub = { kind: "diff", file: it }; this.bodyScroll.scroll_to_item(0); return cx.notify();
+      case "Changes:enter": return it && !this.sub ? this.showDiff(cx, it) : undefined;
       case "Changes:o": return this.openFile(cx, this.sub?.file ?? it);
       case "Discussions:enter": return it && this.edit(cx, it.id);
       case "Discussions:x": return this.resolve(cx, it);
@@ -963,8 +1017,9 @@ export default class GitlabMr extends View {
     if (this.confirm) return "Enter close the merge request · Esc cancel";
     const common = "Tab next tab · r refresh · o open in browser · Esc back";
     if (this.sub?.kind === "log") return `t retry · Esc back to jobs · ${common}`;
-    if (this.sub?.kind === "diff") return "o open this file in the browser · Esc back to files";
-    if (this.sub?.kind === "commit") return this.sub.file ? "o open this file in the browser · Esc back to the commit" : "↑↓ file · Enter diff · o open the commit in the browser · Esc back to commits";
+    if (this.sub?.whole) return "f or Esc back to the diff · o open this file in the browser";
+    if (this.sub?.kind === "diff") return "f whole file · o open this file in the browser · Esc back to files";
+    if (this.sub?.kind === "commit") return this.sub.file ? "f whole file · o open this file in the browser · Esc back to the commit" : "↑↓ file · Enter diff · o open the commit in the browser · Esc back to commits";
     return {
       Overview: `a approve · m merge · b rebase · c close · g hand to agent · ${common}`,
       Pipeline: `↑↓ job · Enter log · t retry · ${common}`,
@@ -1105,8 +1160,8 @@ export default class GitlabMr extends View {
       .child(files === null ? div().text_color(t.dim).child("Loading…")
         : error ? div().text_color(t.blocked ?? t.foreground).child(`Couldn't read the commit's changes: ${error.message}`)
         : !files.length ? div().text_color(t.dim).child("No changed files")
-        : this.rowsOf(t, "commit-files", files, (f, i, sel) => this.fileRow(t, f, i, sel, () => { sub.file = f; }), {
-          at: sub.at, pick: (i) => { sub.at = i; }, open: (f, cx) => { sub.file = f; this.bodyScroll.scroll_to_item(0); cx.notify(); },
+        : this.rowsOf(t, "commit-files", files, (f, i, sel) => this.fileRow(t, f, i, sel, (cx) => this.showDiff(cx, f, sub)), {
+          at: sub.at, pick: (i) => { sub.at = i; }, open: (f, cx) => this.showDiff(cx, f, sub),
         }));
   }
 
@@ -1117,37 +1172,64 @@ export default class GitlabMr extends View {
       div().flex_none().text_size(11).text_color(t.dim).child(f.new_file ? "new" : f.deleted_file ? "deleted" : ""),
       div().w(50).flex_none().text_size(11.5).text_color(t.ansi2).child(`+${f.add}`),
       div().w(50).flex_none().text_size(11.5).text_color(t.ansi1).child(`-${f.del}`),
-      this.slot(sel && [this.button(t, `b-diff-${i}`, "Diff", "Enter", (cx) => { show(); this.bodyScroll.scroll_to_item(0); cx.notify(); })]),
+      this.slot(sel && [this.button(t, `b-diff-${i}`, "Diff", "Enter", show)]),
     ];
   }
 
   renderChanges(t) {
     if (this.sub?.kind === "diff") return this.renderDiff(t, this.sub.file);
     if (!this.d.files.length) return div().text_color(t.dim).child("No changed files");
-    return this.rowsOf(t, "files", this.d.files, (f, i, sel) => this.fileRow(t, f, i, sel, () => { this.sub = { kind: "diff", file: f }; }), {
-      open: (f, cx) => { this.sub = { kind: "diff", file: f }; this.bodyScroll.scroll_to_item(0); cx.notify(); },
+    return this.rowsOf(t, "files", this.d.files, (f, i, sel) => this.fileRow(t, f, i, sel, (cx) => this.showDiff(cx, f)), {
+      open: (f, cx) => this.showDiff(cx, f),
     });
   }
 
-  diffLine(t, r, mark) {
-    const color = r.kind === "+" ? t.ansi2 : r.kind === "-" ? t.ansi1 : r.kind === "@@" ? t.ansi6 ?? t.accent : r.kind === "\\" ? t.dim : t.foreground;
-    return h_flex().flex_none().gap(8).when(Boolean(mark), (el) => el.bg(t.hover)).map(this.mono(t))
+  // Added and removed lines are told by a tint behind the line, changed words by a stronger one. Only TextView can paint
+  // behind part of a text, and it ignores the text colour set around it: so every + and - line is in `foreground`.
+  // key: an id of the line's own, for that TextView.
+  diffLine(t, r, mark, key) {
+    const tone = { "+": t.ansi2, "-": t.ansi1 }[r.kind];
+    const color = r.kind === "@@" ? t.ansi6 ?? t.accent : r.kind === "\\" ? t.dim : t.foreground;
+    const marked = () => r.marks.reduce((el, [s, e]) => el.highlight_range(s, e, tint(tone, t.selected, "66")), TextView.markdown(key, r.md).raw_html(false));
+    return h_flex().w_full().flex_none().gap(8).when(Boolean(tone), (el) => el.bg(tint(tone, t.hover))).when(Boolean(mark), (el) => el.bg(tone ? tint(tone, t.selected, "40") : t.hover)).map(this.mono(t))
       .child(div().w(40).flex_none().text_color(t.dim).child(r.old == null ? "" : String(r.old)))
       .child(div().w(40).flex_none().text_color(t.dim).child(r.new == null ? "" : String(r.new)))
-      .child(div().flex_1().min_w(0).text_color(color).child(r.text || " "));
+      .child(div().flex_1().min_w(0).text_color(color).child(r.marks ? marked() : r.text || " "));
   }
 
   renderDiff(t, f, open = (cx) => this.openFile(cx, f)) {
-    const rows = diffRows(f.diff);
+    const whole = this.sub.whole;
+    const rows = f.rows;
+    const id = `${f.ref}:${f.new_path}`;
     const note = f.too_large || f.collapsed || !f.diff ? "GitLab doesn't send this diff (too large, binary or collapsed): open it in the browser" : null;
+    const which = !whole ? "" : f.deleted_file ? "whole file, before it was deleted" : note ? "whole file, changed lines not known" : "whole file";
     return v_flex().flex_1().min_h(0).gap(6)
       .child(h_flex().gap(8).items_center().child(div().flex_1().min_w(0).truncate().text_color(t.foreground).child(f.new_path))
+        .when(Boolean(which), (el) => el.child(div().flex_none().text_size(11.5).text_color(t.dim).child(which)))
         .child(div().text_size(11.5).text_color(t.ansi2).child(`+${f.add}`)).child(div().text_size(11.5).text_color(t.ansi1).child(`-${f.del}`))
-        .child(this.button(t, "b-file-web", "Open in browser", "o", open)))
-      .child(note ? div().text_color(t.dim).child(note)
-        : v_flex().id("diff").flex_1().min_h(0).overflow_y_scrollbar().track_scroll(this.bodyScroll)
-          .children([...rows.slice(0, DIFF_ROWS).map((r) => this.diffLine(t, r)),
-            ...(rows.length > DIFF_ROWS ? [div().text_color(t.dim).child(`${rows.length - DIFF_ROWS} more lines: open it in the browser`)] : [])]));
+        .child(this.button(t, "b-file-whole", whole ? "Diff" : "Whole file", "f", (cx) => this.toggleFile(cx)))
+        .child(this.button(t, "b-file-web", "Open in browser", "o", whole ? (cx) => this.openWhole(cx) : open)))
+      .child(whole ? this.renderWhole(t, whole, f.added, id)
+        : note ? div().text_color(t.dim).child(note)
+        : !rows ? div().text_color(t.dim).child("Loading…")
+        : this.lines(t, `diff:${id}`, rows.length, (i) => this.diffLine(t, rows[i], false, `${id}:${i}`)));
+  }
+
+  // Only the lines on screen are drawn: a few thousand at once would take longer than Herdr gives a render.
+  // `list` doesn't stretch its rows: each needs w_full to wrap.
+  lines(t, id, total, draw) {
+    const n = Math.min(total, DIFF_ROWS);
+    return v_flex().relative().flex_1().min_h(0).map(this.mono(t))
+      .child(list(id, total > n ? n + 1 : n, String, (i) => (i < n ? draw(i) : div().text_color(t.dim).child(`${total - n} more lines: open it in the browser`))))
+      .child(Scrollbar.vertical(id).absolute().inset_0());
+  }
+
+  renderWhole(t, { lines, note, error }, added, id) {
+    if (error) return this.problem(t, error);
+    if (note || !lines) return div().text_color(t.dim).child(note ?? "Loading…");
+    return this.lines(t, `whole:${id}`, lines.length, (i) => h_flex().w_full().gap(8).when(Boolean(added?.has(i + 1)), (el) => el.bg(tint(t.ansi2, t.hover)))
+      .child(div().w(40).flex_none().text_color(t.dim).child(String(i + 1)))
+      .child(div().flex_1().min_w(0).text_color(t.foreground).child(lines[i] || " ")));
   }
 
   renderThreads(t) {

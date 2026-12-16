@@ -66,6 +66,114 @@ export function countLines(diff) {
   return { add, del };
 }
 
+const LINE_CELLS = 250000;
+
+// The [start, end) ranges that differ between two lines: { a, b }, each over its own line, by words (runs of letters and
+// digits), runs of spaces and single punctuation marks. null when a highlight would say nothing: over half of the longer line
+// changed, or more word comparisons (the product of both lines' words, common ends aside) than one line or the budget allows.
+// The comparisons made are taken off budget.cells.
+export function wordDiff(a, b, budget = { cells: LINE_CELLS }) {
+  const split = (s) => s.match(/\s+|[\p{L}\p{M}\p{N}_]+|./gu) ?? [];
+  const x = split(a), y = split(b);
+  let from = 0, xe = x.length, ye = y.length;
+  while (from < xe && from < ye && x[from] === y[from]) from++;
+  while (xe > from && ye > from && x[xe - 1] === y[ye - 1]) { xe--; ye--; }
+  const n = xe - from, m = ye - from;
+  if (n * m > Math.min(LINE_CELLS, budget.cells)) return null;
+  budget.cells -= n * m;
+  // lcs[i * w + j]: the longest common run of words from x[from + i] and y[from + j] on.
+  const w = m + 1;
+  const lcs = new Uint16Array((n + 1) * w);
+  for (let i = n - 1; i >= 0; i--) for (let j = m - 1; j >= 0; j--) {
+    lcs[i * w + j] = x[from + i] === y[from + j] ? lcs[(i + 1) * w + j + 1] + 1 : Math.max(lcs[(i + 1) * w + j], lcs[i * w + j + 1]);
+  }
+  const start = x.slice(0, from).join("").length;
+  const out = { a: [], b: [] };
+  const size = { a: 0, b: 0 };
+  const at = { a: start, b: start };
+  const changed = (side, word) => {
+    const last = out[side].at(-1);
+    if (last?.[1] === at[side]) last[1] += word.length;
+    else out[side].push([at[side], at[side] + word.length]);
+    size[side] += word.length;
+    at[side] += word.length;
+  };
+  for (let i = 0, j = 0; i < n || j < m;) {
+    if (i < n && j < m && x[from + i] === y[from + j]) { at.a += x[from + i++].length; at.b += y[from + j++].length; }
+    else if (j >= m || (i < n && lcs[(i + 1) * w + j] >= lcs[i * w + j + 1])) changed("a", x[from + i++]);
+    else changed("b", y[from + j++]);
+  }
+  return Math.max(size.a, size.b) > Math.max(a.length, b.length) / 2 ? null : out;
+}
+
+// diffRows' rows, with `md` (the line as literalMarkdown) and `marks` (the changed words' ranges in it) on the lines whose changed
+// words are worth showing: in each run of "-" lines and the "+" lines right after it, the first pairs with the first and so on,
+// as GitLab does. Lines left over have no pair.
+// shortcut: a line over LINE_CHARS has no marks, and the whole diff shares one budget (a character costs about what four word
+// comparisons do), since Herdr stops a callback that runs too long; past it, lines only lose their marks. Work in slices if
+// diffs that big turn up.
+const LINE_CHARS = 20000;
+// shown: how many rows get drawn; marks past it aren't built.
+export function wordRows(rows, cells = 1000000, shown = Infinity) {
+  const out = [...rows];
+  const budget = { cells };
+  let dels = [], adds = 0;
+  rows.forEach((r, i) => {
+    // "\ No newline at end of file" can sit between the two runs.
+    if (r.kind === "\\") return;
+    if (r.kind !== "+") {
+      if (adds || r.kind !== "-") { dels = []; adds = 0; }
+      if (r.kind === "-") dels.push(i);
+      return;
+    }
+    const d = dels[adds++];
+    if (d === undefined) return;
+    const a = rows[d].text, b = r.text;
+    const cost = 4 * (a.length + b.length);
+    if (Math.max(a.length, b.length) - 1 > LINE_CHARS || cost > budget.cells) return;
+    budget.cells -= cost;
+    const words = wordDiff(a.slice(1), b.slice(1), budget);
+    if (!words) return;
+    const marked = (row, ranges, j) => {
+      if (!ranges.length || j >= shown) return row;
+      const { md, at } = literalMarkdown(row.text);
+      // The ranges are over the line without its sign.
+      return { ...row, md, marks: ranges.map(([s, e]) => [at[s + 1], at[e + 1]]) };
+    };
+    out[d] = marked(rows[d], words.a, d);
+    out[i] = marked(r, words.b, i);
+  });
+  return out;
+}
+
+// One line of text as a Markdown paragraph that reads exactly like it: { md, at }, at[i] being where text[i] starts in md
+// (at[text.length] its end). Every ASCII punctuation mark is escaped, so nothing is left for Markdown to read. Markdown drops
+// spaces at the ends and joins runs of them: those become no-break spaces, while a single space stays one, to wrap at.
+// A tab runs to the next fourth column, as in the lines drawn as plain text.
+// shortcut: a wide letter (Hangul, emoji) counts as one column, so a tab after one can be a column or so off.
+export function literalMarkdown(text) {
+  let md = "", col = 0;
+  const at = [];
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    at.push(md.length);
+    const wide = c === "\t" ? 4 - (col % 4) : 1;
+    col += wide;
+    if (c === "\t") md += "\u00a0".repeat(wide);
+    else if (c === " " && i > 0 && i + 1 < text.length && text[i + 1] !== " ") md += c;
+    else if (/[ \r\n\v\f]/.test(c)) md += "\u00a0";
+    else md += /[!-/:-@[-`{-~]/.test(c) ? `\\${c}` : c;
+  }
+  at.push(md.length);
+  return { md, at };
+}
+
+// Whether a file's text is really binary: a NUL anywhere, or over a tenth of its start in control characters that text doesn't use.
+export function looksBinary(text) {
+  const start = text.slice(0, 8000);
+  return text.includes("\0") || (start.match(/[\x01-\x08\x0b\x0e-\x1f\x7f]/g)?.length ?? 0) > start.length / 10;
+}
+
 // A line comment made on another version of the diff than headSha (the MR's diff_refs.head_sha): its line numbers don't apply to the current diff.
 export const outdated = (position, headSha) => Boolean(position) && (!position.head_sha || position.head_sha !== headSha);
 
