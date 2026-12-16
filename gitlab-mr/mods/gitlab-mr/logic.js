@@ -1,4 +1,5 @@
 // Plain functions over GitLab API responses, with no Herdr imports, so gitlab-mr/logic.test.mjs runs them under node.
+import { Buffer } from "buffer";
 
 // Both lists in one, newest change first. Each MR keeps which list(s) it came from in `why`.
 export function mergeLists(review, mine) {
@@ -211,12 +212,60 @@ export function stagesOf(jobs) {
   return order.map((stage) => ({ stage, jobs: by.get(stage) }));
 }
 
+// The variables glab reads a token from, before its own login.
+const TOKEN_VARS = ["GITLAB_TOKEN", "GITLAB_ACCESS_TOKEN", "OAUTH_TOKEN"];
+
+// PowerShell also ends a '…' string at a curly single quote, so those are doubled too.
+const psQuote = (s) => `'${s.replace(/['‘’‚‛]/g, "$&$&")}'`;
+// One argument of a Windows command line: backslashes are doubled only before a quote or at the end.
+const winArg = (s) => `"${s.replace(/(\\*)"/g, '$1$1\\"').replace(/\\+$/, "$&$&")}"`;
+
+// An argument ends at its first NUL, on every platform: what comes after it, or the arguments behind it, would be lost.
+const NUL_ERROR = "The text or the host has a NUL character, which can't be passed to glab";
+
+// The command that runs glab with `host` as its GITLAB_HOST and, with ignoreEnv, without the environment's tokens, so glab
+// uses its own login. exec has no environment option, and `glab api --hostname` refuses host:port (glab 1.116).
+// { error } when an argument or the host can't be passed at all.
+export function glabCommand({ platform, host, ignoreEnv, args }) {
+  if ([host ?? "", ...args].some((s) => s.includes("\0"))) return { error: NUL_ERROR };
+  if (!host && !ignoreEnv) return { cmd: "glab", argv: args };
+  if (platform !== "windows") {
+    return { cmd: "env", argv: [...(ignoreEnv ? TOKEN_VARS.flatMap((v) => ["-u", v]) : []), ...(host ? [`GITLAB_HOST=${host}`] : []), "glab", ...args] };
+  }
+  // Not cmd: it expands %VAR% inside quotes, which would change a reply's text.
+  // Not `& glab`: Windows PowerShell passes a " in an argument unescaped. Started this way, glab gets the command line
+  // as written here and writes to exec's pipe itself, so PowerShell doesn't touch the output's line ends.
+  const script = [
+    // With -EncodedCommand, progress goes to stderr as XML.
+    "$ProgressPreference = 'SilentlyContinue'",
+    "[Console]::OutputEncoding = $OutputEncoding = [System.Text.UTF8Encoding]::new($false)",
+    ...(ignoreEnv ? [`Remove-Item ${TOKEN_VARS.map((v) => `Env:${v}`).join(", ")} -ErrorAction Ignore`] : []),
+    ...(host ? [`$env:GITLAB_HOST = ${psQuote(host)}`] : []),
+    "$glab = Get-Command glab.exe -CommandType Application -ErrorAction Ignore",
+    // Worded as env words it, for classify.
+    "if (!$glab) { [Console]::Error.WriteLine('glab: No such file or directory'); exit 127 }",
+    `$start = [System.Diagnostics.ProcessStartInfo]::new($glab.Path, ${psQuote(args.map(winArg).join(" "))})`,
+    "$start.UseShellExecute = $false",
+    "try { $p = [System.Diagnostics.Process]::Start($start) } catch { [Console]::Error.WriteLine($_.Exception.Message); exit 1 }",
+    "$p.WaitForExit()",
+    "exit $p.ExitCode",
+  ].join("\n");
+  return { cmd: "powershell", argv: ["-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(script, "utf16le").toString("base64")] };
+}
+
+// The command that exits 0 when the environment has one of those tokens. It prints nothing.
+export function tokenCheck(platform) {
+  return platform === "windows"
+    ? { cmd: "powershell", argv: ["-NoProfile", "-NonInteractive", "-Command", `if (${TOKEN_VARS.map((v) => `$env:${v}`).join(" -or ")}) { exit 0 } else { exit 1 }`] }
+    : { cmd: "sh", argv: ["-c", `[ -n "${TOKEN_VARS.map((v) => `\${${v}}`).join("")}" ]`] };
+}
+
 // What went wrong with a glab call, as one of: missing, auth, network, notfound, gitlab (an API error with its message), other.
 // `rejected` is the error exec threw when glab couldn't start: only "no such file" (os error 2) means it isn't installed.
 export function classify(result, rejected) {
   if (!result) {
     const why = rejected?.message ?? String(rejected ?? "");
-    // glab is started through env to pass GITLAB_HOST: env missing isn't glab missing.
+    // glab is started through env or PowerShell (see glabCommand): one of those missing isn't glab missing.
     if (/cannot run (?!glab\b)\S+/i.test(why)) return { kind: "other", message: why };
     return !rejected || /os error 2\b|no such file or directory|not found on the host PATH/i.test(why)
       ? { kind: "missing", message: "glab is not installed or not on PATH" }
@@ -225,7 +274,7 @@ export function classify(result, rejected) {
   const api = apiMessage(result.stdout);
   const err = (result.stderr ?? "").trim();
   if (result.code === 127 && /\bglab\b.*no such file or directory/i.test(err)) return { kind: "missing", message: "glab is not installed or not on PATH" };
-  // A host glab can't take (Windows' --hostname with a port) or a TLS failure: the wrong host or port, fixed in the login box.
+  // A host glab can't take or a TLS failure: the wrong host or port, fixed in the login box.
   if (/invalid hostname|x509:|certificate|\btls:/i.test(err) && !api) return { kind: "network", message: err };
   if (/\b401\b|unauthorized|not authenticated|no token|authentication/i.test(err + " " + (api ?? ""))) return { kind: "auth", message: api ?? err };
   if (/dial tcp|connection refused|no such host|i\/o timeout|deadline exceeded|network is unreachable|timeout/i.test(err) && !api) return { kind: "network", message: err };
@@ -253,16 +302,18 @@ export function ago(iso, now) {
 // A host as typed, made fit for glab's --hostname: spaces, an http(s):// scheme and trailing slashes taken off. A port stays (glab decides).
 export const cleanHost = (s) => (s ?? "").trim().replace(/^https?:\/\//i, "").replace(/\/+$/, "");
 
-// herdr-mods.json's text (null when the file doesn't exist) with gitlab_host set to host, or taken out for "".
-// Every other key is kept: the file is shared with other mods. { same } when nothing changes, { error } when the file isn't a JSON object.
-export function withHost(text, host) {
+// herdr-mods.json's text (null when the file doesn't exist) with gitlab_host set to host, or taken out for "", and gitlab_auth
+// set to "glab": glab's own login, not a token in the environment.
+// Every other key is kept: the file is shared with other mods. { same } when nothing changes, { error } when the file isn't a JSON object or the host has a NUL.
+export function withLogin(text, host) {
+  if (host.includes("\0")) return { error: NUL_ERROR };
   let cfg = {};
   if (text !== null && text.trim()) {
     try { cfg = JSON.parse(text); } catch { return { error: "herdr-mods.json isn't valid JSON" }; }
     if (!cfg || typeof cfg !== "object" || Array.isArray(cfg)) return { error: "herdr-mods.json isn't a JSON object" };
   }
-  if ((cfg.gitlab_host ?? "") === host) return { same: true };
-  const next = { ...cfg };
+  if ((cfg.gitlab_host ?? "") === host && cfg.gitlab_auth === "glab") return { same: true };
+  const next = { ...cfg, gitlab_auth: "glab" };
   if (host) next.gitlab_host = host;
   else delete next.gitlab_host;
   return { text: JSON.stringify(next, null, 2) + "\n" };

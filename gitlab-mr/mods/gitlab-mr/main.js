@@ -8,7 +8,7 @@ import { v_flex, h_flex, InputState, Input, TextareaState, Textarea, ScrollHandl
 import { appHome, checking, closeOverlay, exec, focused, home, props, readTextFile, run, settings, theme, window, writeTextFile } from "herdr";
 import { exists } from "fs/promises";
 import { createHash } from "crypto";
-import { mergeLists, filterMrs, refPath, remotePath, sortThreads, diffRows, countLines, wordRows, looksBinary, contextOf, outdated, logTail, stagesOf, classify, ago, cleanHost, withHost, stateOf, mergeStatusText, absoluteLinks, splitResponse, pageInfo, allPage, statusTone } from "./logic.js";
+import { mergeLists, filterMrs, refPath, remotePath, sortThreads, diffRows, countLines, wordRows, looksBinary, contextOf, outdated, logTail, stagesOf, classify, glabCommand, tokenCheck, ago, cleanHost, withLogin, stateOf, mergeStatusText, absoluteLinks, splitResponse, pageInfo, allPage, statusTone } from "./logic.js";
 
 const TABS = ["Overview", "Pipeline", "Commits", "Changes", "Discussions"];
 const ROW = 52;
@@ -40,18 +40,16 @@ const firstLine = (s) => (s ?? "").split("\n").find((l) => l.trim())?.trim() ?? 
 // A read names the shape it needs (`want`: "array" or "object"); anything else, an empty body included, is an error.
 // Only a write may succeed with an empty body.
 // include: also GitLab's response headers, as `headers` (lowercased names), from `glab api -i`.
-async function glab(host, endpoint, { method, fields, raw, want, include } = {}) {
+async function glab({ host, ignoreEnv }, endpoint, { method, fields, raw, want, include } = {}) {
   const args = ["api"];
   if (include) args.push("-i");
-  // glab 1.116 refuses host:port in --hostname but takes it from GITLAB_HOST. exec has no env option, so env sets it;
-  // Windows has no env and keeps --hostname (no port there).
-  const viaEnv = host && window()?.platform !== "windows";
-  if (host && !viaEnv) args.push("--hostname", host);
   if (method) args.push("-X", method);
   for (const [k, v] of Object.entries(fields ?? {})) args.push(typeof v === "string" ? "-f" : "-F", `${k}=${v}`);
   args.push(endpoint);
+  const { cmd, argv, error } = glabCommand({ platform: window()?.platform, host, ignoreEnv, args });
+  if (error) return { error: { kind: "other", message: error } };
   let rejected = null;
-  const out = await (viaEnv ? exec("env", [`GITLAB_HOST=${host}`, "glab", ...args], { timeout: TIMEOUT_MS }) : exec("glab", args, { timeout: TIMEOUT_MS })).catch((e) => { rejected = e; return null; });
+  const out = await exec(cmd, argv, { timeout: TIMEOUT_MS }).catch((e) => { rejected = e; return null; });
   const split = include && out ? splitResponse(out.stdout) : null;
   const r = split ? { ...out, stdout: split.body } : out;
   if (!r || r.code !== 0) return { error: classify(r, rejected) };
@@ -78,13 +76,20 @@ const PROBLEM = {
 // Errors the login box can fix: a refused login, or a host that can't be reached (often the wrong host or a missing port).
 const FIXABLE = new Set(["auth", "network"]);
 
-function hint(kind, host, login) {
+// For a refused login away from the list: the list may have loaded all the same, and then it has no Log in.
+const BY_HAND = "If the list shows no Log in, the mod's RECIPE has how to log in by hand, under Requirements.";
+
+// tokens: what glab does with the environment's tokens: "ignored" (gitlab_auth is "glab"), "refused" (one is set, so it's the one GitLab refused), or "none".
+function hint(kind, host, login, tokens) {
   if (kind === "missing") return "Install the GitLab CLI (glab) and make sure it's on the PATH Herdr was started with.";
-  if (kind === "auth" && !login) return `Run glab auth login for ${host || "glab's default host"}, or start Herdr where GITLAB_TOKEN is set. ` +
-    "If your GitLab isn't glab's default host, set gitlab_host in <Herdr home>/herdr-mods.json.";
+  if (kind === "auth" && tokens === "refused") return "Herdr has a token (GITLAB_TOKEN, GITLAB_ACCESS_TOKEN or OAUTH_TOKEN) from when it started, and glab uses it before its own login. " +
+    (login ? "Log in (l, or Enter in the host box) runs glab auth login for the host below in a new tab, and uses glab's login from then on."
+      : `Go back to the list and press Log in there, which uses glab's login from then on. ${BY_HAND}`);
+  // Not "run glab auth login": in a terminal that has the refused token, glab doesn't save the new login (see login()).
+  if (kind === "auth" && !login) return `Go back to the list and press Log in there, which runs glab auth login for ${host || "glab's default host"}. ${BY_HAND}`;
   if (kind === "auth") return "Log in (l, or Enter in the host box) runs glab auth login for the host below in a new tab " +
-    "and saves it as gitlab_host in <Herdr home>/herdr-mods.json; glab keeps the token in its own config. Leave the host empty and glab asks for it. " +
-    "Or start Herdr where GITLAB_TOKEN is set.";
+    "and saves it as gitlab_host in <Herdr home>/herdr-mods.json; glab keeps the token. Leave the host empty and glab asks for it." +
+    (tokens === "ignored" ? "" : " Or start Herdr where GITLAB_TOKEN is set.");
   if (kind === "network" && login) return `Check the network, or fix the host below (with its port, e.g. gitlab.example.com:8080) and log in again. Now: ${host || "glab's default host"}.`;
   if (kind === "network") return `Check the network and the host (${host || "glab's default host"}).`;
   return "";
@@ -104,11 +109,12 @@ export default class GitlabMr extends View {
     this.popup = Boolean(props()?.overlay);
     this.width = 0;
     this.home = home();
-    this.cfg = { host: null, agent: DEFAULT_AGENT, roots: [] };
+    this.cfg = { host: null, ignoreEnv: false, agent: DEFAULT_AGENT, roots: [] };
     this.list = null;
     this.listError = null;
     this.listSeq = 0;
     this.detailSeq = 0;
+    this.loginSeq = 0;
     this.filter = "";
     // query: the search words the next read sends; shownQuery: the ones the rows on screen came back for.
     this.query = "";
@@ -168,12 +174,25 @@ export default class GitlabMr extends View {
     const roots = json(await read(`${appHome()}/projects.json`))?.roots;
     this.cfg = {
       host: typeof cfg.gitlab_host === "string" && cfg.gitlab_host ? cfg.gitlab_host : null,
+      ignoreEnv: cfg.gitlab_auth === "glab",
       agent: Array.isArray(cfg.agent) && cfg.agent.length && cfg.agent.every((a) => typeof a === "string") ? cfg.agent : DEFAULT_AGENT,
       roots: (Array.isArray(roots) ? roots : []).filter((r) => typeof r === "string").map((r) => (r === "~" ? this.home : r.startsWith("~/") ? `${this.home}/${r.slice(2)}` : r)),
     };
   }
 
-  api(endpoint, opts) { return glab(this.cfg.host, endpoint, opts); }
+  async api(endpoint, opts) {
+    const login = this.loginSeq;
+    const r = await glab(this.cfg, endpoint, opts);
+    // Leaving the MR then reads the list again, which shows the login box the hint sends you to.
+    if (r.error?.kind === "auth" && this.mr && login === this.loginSeq) this.dirty = true;
+    // Whether the refused token came from Herdr's environment, for the hint. Asked once: that environment doesn't change while Herdr runs.
+    if (r.error?.kind === "auth" && !this.cfg.ignoreEnv) {
+      const { cmd, argv } = tokenCheck(window()?.platform);
+      this.tokenCheck ??= exec(cmd, argv, { timeout: TIMEOUT_MS }).then((c) => c.code === 0, () => false);
+      this.hasToken = await this.tokenCheck;
+    }
+    return r;
+  }
 
   // Only the latest of overlapping loads lands: an older one could bring back an MR a later write closed.
   // Every read that is still the latest ends with `loading` off, whether it worked or not.
@@ -341,25 +360,33 @@ export default class GitlabMr extends View {
 
   // glab asks for the token in its own prompt, in a terminal: a token typed into the popup would travel as a process argument.
   // The host isn't secret, so it goes as one, and is kept as gitlab_host for the next calls.
+  // From here on glab's own login is used, not the environment's token. The login runs without it too: glab checks a new
+  // login with the environment's token first, and drops the login when that one is refused (glab 1.116).
   login(cx) {
     const host = cleanHost(this.hostInput.value());
-    run("terminal.open", { argv: ["glab", "auth", "login", ...(host ? ["--hostname", host] : [])], folder: this.home, place: "tab", name: "glab login" });
-    if (host !== (this.cfg.host ?? "")) this.switchHost(host);
+    const { cmd, argv, error } = glabCommand({ platform: window()?.platform, host: null, ignoreEnv: true, args: ["auth", "login", ...(host ? ["--hostname", host] : [])] });
+    if (error) { this.hostNote = error; return cx.notify(); }
+    run("terminal.open", { argv: [cmd, ...argv], folder: this.home, place: "tab", name: "glab login" });
+    if (host !== (this.cfg.host ?? "") || !this.cfg.ignoreEnv) this.switchLogin(host);
     this.loginStarted = true;
     this.hostNote = null;
     // So the r that follows reloads instead of going into the host box.
     this.handle.focus();
     cx.notify();
-    cx.spawn(async (cx) => { this.hostNote = await this.saveHost(host); cx.notify(); });
+    cx.spawn(async (cx) => { this.hostNote = await this.saveLogin(host); cx.notify(); });
   }
 
-  // What was read from the old host goes: reads still on their way are dropped, the open MR closes, and the list waits for r
-  // with the login box. Drafts stay under the old host's keys.
-  switchHost(host) {
+  // To another host, or on the same one from the environment's token to glab's own login, which can be another account: an MR
+  // read, or a merge asked for, as the old one isn't acted on as the new one. What was read goes: reads still on their way are
+  // dropped, the open MR closes, and the list waits for r with the login box. Drafts stay under their host's keys, and so does
+  // the mark of a write still running.
+  switchLogin(host) {
     const error = FIXABLE.has(this.listError?.kind) ? this.listError : this.d?.error;
     this.cfg.host = host || null;
+    this.cfg.ignoreEnv = true;
     this.listSeq++;
     this.detailSeq++;
+    this.loginSeq++;
     this.mr = null;
     this.d = null;
     this.sub = null;
@@ -372,7 +399,7 @@ export default class GitlabMr extends View {
     this.loading = false;
     this.listError = error;
     this.at = 0;
-    // Words typed for the old host aren't sent to the new one, and its pages don't apply there.
+    // Words typed for the old host aren't sent to the new one, and the old pages don't apply.
     this.searchTask?.cancel();
     this.filter = "";
     this.query = "";
@@ -382,16 +409,16 @@ export default class GitlabMr extends View {
     this.paging = null;
   }
 
-  // gitlab_host into herdr-mods.json, other mods' keys left as they are. A file changed meanwhile, unreadable or not JSON is not written: the reason comes back.
-  async saveHost(host) {
+  // gitlab_host and gitlab_auth into herdr-mods.json, other mods' keys left as they are. A file changed meanwhile, unreadable or not JSON is not written: the reason comes back.
+  async saveLogin(host) {
     if (checking()) return null;
     const path = `${appHome()}/herdr-mods.json`;
     let old;
-    try { old = await readTextFile(path); } catch (e) { return `gitlab_host not saved: ${e?.message ?? e}`; }
-    const next = withHost(old, host);
-    if (next.error) return `gitlab_host not saved: ${next.error}`;
+    try { old = await readTextFile(path); } catch (e) { return `gitlab_host and gitlab_auth not saved: ${e?.message ?? e}`; }
+    const next = withLogin(old, host);
+    if (next.error) return `gitlab_host and gitlab_auth not saved: ${next.error}`;
     if (next.same) return null;
-    return writeTextFile(path, next.text, old).then(() => null, (e) => `gitlab_host not saved: ${e?.message ?? e}`);
+    return writeTextFile(path, next.text, old).then(() => null, (e) => `gitlab_host and gitlab_auth not saved: ${e?.message ?? e}`);
   }
 
   // The focused pane's repo, from its origin remote; on again turns it off.
@@ -498,9 +525,16 @@ export default class GitlabMr extends View {
     this.msg = null;
     this.banner = null;
     cx.notify();
+    const login = this.loginSeq;
     cx.spawn(async (cx) => {
       const r = await this.api(endpoint, opts);
       const here = Boolean(this.mr) && this.mrKey() === id;
+      // Sent before a Log in: only its own draft and busy mark are settled. A message or a reload would be the old login's, on the new one's screen.
+      if (login !== this.loginSeq) {
+        after?.(!r.error, here);
+        this.busy.delete(id);
+        return cx.notify();
+      }
       if (!r.error) this.dirty = true;
       // A write that worked shows as a banner under the header until the next action; an error stays on the message line.
       if (here && r.error) this.msg = { bad: true, text: `${label} failed: ${r.error.message}` };
@@ -893,7 +927,7 @@ export default class GitlabMr extends View {
   }
 
   problem(t, error, login = false) {
-    const tip = hint(error.kind, this.cfg.host, login);
+    const tip = hint(error.kind, this.cfg.host, login, this.cfg.ignoreEnv ? "ignored" : this.hasToken ? "refused" : "none");
     return v_flex().gap(4).p(10).rounded(7).border_1().border_color(t.blocked ?? t.border)
       .child(div().font_semibold().text_color(t.blocked ?? t.foreground).child(PROBLEM[error.kind] ?? PROBLEM.other))
       .child(div().text_size(12).text_color(t.foreground).child(error.message || ""))

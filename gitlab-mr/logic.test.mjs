@@ -1,6 +1,7 @@
 // node gitlab-mr/logic.test.mjs
 import assert from "node:assert/strict";
-import { mergeLists, filterMrs, remotePath, sortThreads, diffRows, countLines, wordDiff, wordRows, literalMarkdown, looksBinary, contextOf, outdated, logTail, stagesOf, classify, apiMessage, cleanHost, withHost, stateOf, mergeStatusText, absoluteLinks, splitResponse, pageInfo, mergeWindow, allPage, statusTone } from "./mods/gitlab-mr/logic.js";
+import { spawnSync } from "node:child_process";
+import { mergeLists, filterMrs, remotePath, sortThreads, diffRows, countLines, wordDiff, wordRows, literalMarkdown, looksBinary, contextOf, outdated, logTail, stagesOf, classify, glabCommand, tokenCheck, apiMessage, cleanHost, withLogin, stateOf, mergeStatusText, absoluteLinks, splitResponse, pageInfo, mergeWindow, allPage, statusTone } from "./mods/gitlab-mr/logic.js";
 
 const mr = (id, updated, full, extra = {}) => ({ id, updated_at: updated, references: { full }, title: `t${id}`, source_branch: "b", author: { username: "u" }, ...extra });
 const both = mergeLists([mr(1, "2026-01-01", "g/a!1"), mr(2, "2026-01-03", "g/b!2")], [mr(2, "2026-01-03", "g/b!2"), mr(3, "2026-01-02", "g/a!3")]);
@@ -129,14 +130,81 @@ assert.equal(cleanHost("HTTP://host:8181//"), "host:8181", "a port stays");
 assert.equal(cleanHost(""), "");
 assert.equal(cleanHost(null), "");
 
-assert.deepEqual(withHost(null, "h"), { text: '{\n  "gitlab_host": "h"\n}\n' }, "no file yet");
-assert.deepEqual(JSON.parse(withHost('{"agent":["codex"],"gitlab_host":"old"}', "new").text), { agent: ["codex"], gitlab_host: "new" }, "other keys kept");
-assert.deepEqual(withHost('{"gitlab_host":"h"}', "h"), { same: true });
-assert.deepEqual(withHost(null, ""), { same: true }, "nothing to clear");
-assert.deepEqual(JSON.parse(withHost('{"agent":["x"],"gitlab_host":"h"}', "").text), { agent: ["x"] }, "an empty host takes the key out");
-assert.equal(withHost("{oops", "h").error, "herdr-mods.json isn't valid JSON");
-assert.equal(withHost("[1]", "h").error, "herdr-mods.json isn't a JSON object");
-assert.deepEqual(withHost("  \n", "h"), { text: '{\n  "gitlab_host": "h"\n}\n' }, "an empty file counts as {}");
+assert.deepEqual(JSON.parse(withLogin(null, "h").text), { gitlab_auth: "glab", gitlab_host: "h" }, "no file yet");
+assert.deepEqual(JSON.parse(withLogin('{"agent":["codex"],"gitlab_host":"old"}', "new").text), { agent: ["codex"], gitlab_host: "new", gitlab_auth: "glab" }, "other keys kept");
+assert.deepEqual(JSON.parse(withLogin('{"gitlab_host":"h"}', "h").text), { gitlab_host: "h", gitlab_auth: "glab" }, "the same host still gets gitlab_auth");
+assert.deepEqual(withLogin('{"gitlab_host":"h","gitlab_auth":"glab"}', "h"), { same: true });
+assert.deepEqual(withLogin('{"gitlab_auth":"glab"}', ""), { same: true });
+assert.deepEqual(JSON.parse(withLogin('{"agent":["x"],"gitlab_host":"h"}', "").text), { agent: ["x"], gitlab_auth: "glab" }, "an empty host takes the key out");
+assert.equal(withLogin("{oops", "h").error, "herdr-mods.json isn't valid JSON");
+assert.equal(withLogin("[1]", "h").error, "herdr-mods.json isn't a JSON object");
+assert.deepEqual(JSON.parse(withLogin("  \n", "h").text), { gitlab_auth: "glab", gitlab_host: "h" }, "an empty file counts as {}");
+
+const nul = "The text or the host has a NUL character, which can't be passed to glab";
+for (const platform of ["linux", "macos", "windows"]) for (const ignoreEnv of [false, true]) {
+  assert.deepEqual(glabCommand({ platform, host: null, ignoreEnv, args: ["api", "-f", "body=a\0b", "x"] }), { error: nul }, "a NUL in an argument");
+  assert.deepEqual(glabCommand({ platform, host: "h\0x", ignoreEnv, args: ["api", "user"] }), { error: nul }, "a NUL in the host");
+}
+assert.deepEqual(withLogin('{"gitlab_host":"h"}', "h\0x"), { error: nul }, "nor is it saved");
+
+const unset = ["-u", "GITLAB_TOKEN", "-u", "GITLAB_ACCESS_TOKEN", "-u", "OAUTH_TOKEN"];
+for (const platform of ["linux", "macos"]) {
+  assert.deepEqual(glabCommand({ platform, host: null, ignoreEnv: false, args: ["api", "user"] }), { cmd: "glab", argv: ["api", "user"] });
+  assert.deepEqual(glabCommand({ platform, host: "h:8181", ignoreEnv: false, args: ["api", "user"] }), { cmd: "env", argv: ["GITLAB_HOST=h:8181", "glab", "api", "user"] });
+  assert.deepEqual(glabCommand({ platform, host: null, ignoreEnv: true, args: ["api", "user"] }), { cmd: "env", argv: [...unset, "glab", "api", "user"] });
+  assert.deepEqual(glabCommand({ platform, host: "h", ignoreEnv: true, args: ["api", "user"] }), { cmd: "env", argv: [...unset, "GITLAB_HOST=h", "glab", "api", "user"] });
+}
+assert.deepEqual(glabCommand({ platform: "windows", host: null, ignoreEnv: false, args: ["api", "user"] }), { cmd: "glab", argv: ["api", "user"] });
+
+// The script Windows gets, read back: PowerShell's '…' strings (a doubled quote is one), then the command line as glab splits it.
+const scriptOf = (c) => {
+  assert.equal(c.cmd, "powershell");
+  assert.deepEqual(c.argv.slice(0, 3), ["-NoProfile", "-NonInteractive", "-EncodedCommand"]);
+  return Buffer.from(c.argv[3], "base64").toString("utf16le");
+};
+const psString = (script, before) => {
+  let out = "";
+  for (let i = script.indexOf(before + "'") + before.length + 1; ; i++) {
+    assert.ok(i < script.length, "the string ends");
+    if (/['‘’‚‛]/.test(script[i]) && !/['‘’‚‛]/.test(script[++i])) return { text: out, rest: script.slice(i) };
+    out += script[i];
+  }
+};
+const winSplit = (line) => {
+  const args = [];
+  for (let i = 0; i < line.length; i++) {
+    if (line[i] === " ") continue;
+    let arg = "";
+    for (let quoted = false; i < line.length && (quoted || line[i] !== " "); i++) {
+      const slashes = line.slice(i).match(/^\\*/)[0].length;
+      if (line[i + slashes] === '"') {
+        arg += "\\".repeat(slashes >> 1);
+        i += slashes;
+        if (slashes % 2) arg += '"'; else quoted = !quoted;
+      } else if (slashes) { arg += "\\".repeat(slashes); i += slashes - 1; } else arg += line[i];
+    }
+    args.push(arg);
+  }
+  return args;
+};
+const nasty = ["api", "-X", "POST", "-f", 'body="hello world" it\'s ’curly‘ %PATH% & | > $env:X `n\r\nsecond line\n한글 🎉', "-f", "body=ends in \\", "-f", 'body=a\\"b \\\\"', "-f", "body=", "projects/1/x?a=1&b=g%2Fp"];
+const script = scriptOf(glabCommand({ platform: "windows", host: "h’; exit:8181", ignoreEnv: true, args: nasty }));
+const line = psString(script, "ProcessStartInfo]::new($glab.Path, ");
+assert.deepEqual(winSplit(line.text), nasty, "every argument reaches glab as it was");
+assert.equal(line.rest.split("\n")[0], ")", "and nothing of one is left over as script");
+assert.equal(psString(script, "$env:GITLAB_HOST = ").text, "h’; exit:8181");
+assert.match(script, /^Remove-Item Env:GITLAB_TOKEN, Env:GITLAB_ACCESS_TOKEN, Env:OAUTH_TOKEN -ErrorAction Ignore$/m);
+assert.match(script, /\nexit \$p\.ExitCode$/);
+assert.doesNotMatch(scriptOf(glabCommand({ platform: "windows", host: "h", ignoreEnv: false, args: ["api", "user"] })), /Remove-Item/, "a host alone keeps the tokens");
+assert.doesNotMatch(scriptOf(glabCommand({ platform: "windows", host: null, ignoreEnv: true, args: ["api", "user"] })), /GITLAB_HOST/);
+assert.equal(classify({ code: 127, stdout: "", stderr: script.match(/WriteLine\('(glab: [^']+)'\)/)[1] + "\r\n" }).kind, "missing", "PowerShell couldn't find glab");
+assert.equal(classify(null, new Error("`herdr.exec`: cannot run powershell: The filename or extension is too long. (os error 206)")).kind, "other", "a reply too long for Windows");
+
+if (process.platform !== "win32") {
+  const has = (env) => { const { cmd, argv } = tokenCheck("linux"); const r = spawnSync(cmd, argv, { env: { PATH: process.env.PATH, ...env }, encoding: "utf8" }); assert.equal(r.stdout + r.stderr, ""); return r.status === 0; };
+  assert.deepEqual([{}, { GITLAB_TOKEN: "" }, { GITLAB_TOKEN: "x" }, { GITLAB_ACCESS_TOKEN: "x" }, { OAUTH_TOKEN: "x y" }].map(has), [false, false, true, true, true]);
+}
+assert.equal(tokenCheck("windows").argv.at(-1), "if ($env:GITLAB_TOKEN -or $env:GITLAB_ACCESS_TOKEN -or $env:OAUTH_TOKEN) { exit 0 } else { exit 1 }");
 assert.equal(stateOf({ state: "opened" }), "Open");
 assert.equal(stateOf({ state: "opened", draft: true }), "Draft");
 assert.equal(stateOf({ state: "merged", draft: true }), "Merged", "a merged draft is merged");
