@@ -2,6 +2,11 @@
 
 Versions are git tags. The install and update prompts in the README take the latest one, the [`updates`](updates/RECIPE.md) mod announces new ones, and [`installed`](installed/RECIPE.md) shows which one each mod is at. Release with `scripts/release.sh <X.Y.Z>` after adding its section here.
 
+## v0.1.7 — 2026-12-27
+
+- `sysmon` now reads CPU and physical memory usage on Windows every 5 seconds using Node.js (22+ recommended). Linux keeps reading `/proc` every 2 seconds.
+- Windows installs of `all-in-one` now include the meter at the right end of the status bar. The Mods list offers `sysmon` on Windows and Linux. See the [installation notes](all-in-one/RECIPE.md) for older Windows layouts that omitted the meter.
+
 ## v0.1.6 — 2026-12-27
 
 - New mod `session-restore` tracks local Codex CLI conversations on Windows and Linux. When Core restores a pane with a fresh shell, the mod checks the terminal identity and prompt before submitting a resume command. Claude Code support requires per-process metadata.
