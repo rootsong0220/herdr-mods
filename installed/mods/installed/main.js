@@ -21,7 +21,7 @@ const HEAD = 28;
 const DEFAULT_AGENT = ["claude"];
 // installed.json is Herdr's own bookkeeping of its shipped mods; never write there.
 const CONFIG = "herdr-mods.json";
-// This repo's mods at this version: [mod name, repo folder, what it does, the only platform it runs on].
+// This repo's mods at this version: [mod name, repo folder, what it does, optional supported platforms].
 // A folder with one of these names but no version file was installed by hand; a missing one is offered.
 // Add new mods here when releasing them.
 const CATALOG = [
@@ -31,7 +31,8 @@ const CATALOG = [
   ["handoffs", "handoffs", "Pick a handoff document and resume it with your agent in a new tab"],
   ["gitlab-mr", "gitlab-mr", "GitLab merge requests you review or opened: pipeline, diffs, threads, merge"],
   ["viewer", "viewer", "Ctrl-click a path or a web address to see it in a pane beside the terminal"],
-  ["sysmon", "sysmon-status", "CPU and memory meter in the status bar", "linux"],
+  ["sysmon", "sysmon-status", "CPU and memory meter in the status bar", ["linux"]],
+  ["session-restore", "session-restore", "Resume a saved agent conversation in its recovered pane", ["windows", "linux"]],
   ["updates", "updates", "A toast when a new herdr-mods version is out"],
   ["installed", "installed", "This list, and the Mods row in the sidebar"],
 ];
@@ -102,7 +103,7 @@ async function scan() {
   }
   // window() is null outside a window (herdr-app check); then platform-only mods aren't offered.
   const platform = window()?.platform ?? null;
-  const available = CATALOG.filter(([name, , , only]) => !present.includes(name) && (!only || only === platform))
+  const available = CATALOG.filter(([name, , , only]) => !present.includes(name) && (!only || only.includes(platform)))
     .map(([name, folder, about]) => ({ name, folder, about, available: true, layouts: [], keys: [] }));
   return { agent, mods: [...mods, ...available, ...others] };
 }

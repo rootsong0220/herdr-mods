@@ -220,6 +220,16 @@
               "content": {
                 "mod": "updates"
               }
+            },
+            {
+              "id": "status-session-restore",
+              "type": "block",
+              "size": {
+                "px": 0
+              },
+              "content": {
+                "mod": "session-restore"
+              }
             }
           ]
         }
