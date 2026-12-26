@@ -27,9 +27,9 @@ The original mods were tested on Linux with Herdr 0.1.16–0.1.18. See each row 
 
 | Folder | Linux | macOS | Windows | Herdr | Also needs |
 |---|---|---|---|---|---|
-| `all-in-one` | Install tested (not switched to live yet) | Meter and Session Restore omitted | Tested without meter | **0.1.17+** | Requirements for `viewer` and, where included, `session-restore` |
+| `all-in-one` | Install tested (not switched to live yet) | Meter and Session Restore omitted | Meter tested on Windows | **0.1.17+** | Requirements for `viewer` and, where included, `session-restore` |
 | `keymap` | Tested | Mostly (`alt-1`/`alt-2` may type characters) | Keys are platform-neutral | 0.1.16+ | `projects`, `inbox`, `recent` for their keys |
-| `sysmon-status` | Tested | No (the meter stays empty) | No (the meter stays empty) | 0.1.16+ | Nothing (reads `/proc`) |
+| `sysmon-status` | Tested (2 s) | Unsupported | Tested (5 s) | 0.1.16+ | Linux reads `/proc`. Windows uses Node (22+ recommended) |
 | `inbox` | Tested | Written for | Written for | 0.1.16+ | Nothing |
 | `recent` | Tested | Written for | Written for | 0.1.16+ | Nothing |
 | `projects` | Tested | Written for | Written for | 0.1.16+ | Nothing; PowerShell on Windows for roots outside your home folder |

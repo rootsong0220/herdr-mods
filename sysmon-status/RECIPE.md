@@ -1,8 +1,15 @@
 # Sysmon status
 
-Herdr's shipped main layout with a live CPU and memory meter at the right end of the status bar. You see how busy the machine is while your agents work, without opening another window. Linux only.
+Herdr's shipped main layout with a live CPU and memory meter at the right end of the status bar. You see how busy the machine is while your agents work, without opening another window. Works on Linux and Windows.
 
 ![Sysmon status](preview.png)
+
+## Requirements and installation
+
+- Linux needs read access to `/proc/stat` and `/proc/meminfo`. The meter runs entirely inside Herdr.
+- On Windows, check that `node --version` works from Herdr’s environment. Node 22+ is recommended, as for Viewer. No npm packages are needed.
+- On macOS, omit the mod and its layout.
+- Copy the entire `mods/sysmon` folder, including `sample.mjs`, and `layouts/sysmon-status.json`. If you rename the mod, update the layout’s `mod` field and the `/mods/sysmon/sample.mjs` path in `main.js` to match.
 
 ## What you see
 
@@ -15,14 +22,14 @@ Herdr's shipped main layout with a live CPU and memory meter at the right end of
   - a bar 48×6px, radius 3, track `border`, fill `accent`;
   - the value, right-aligned in a fixed-width box: CPU `37%` in 32px, MEM `13.7/30.3G` (used/total GiB, one decimal) in 68px.
 - Text color follows the value: `muted` below 75%, `foreground` from 75%, `blocked` from 90%. At 90% and above, the bar fill also turns `blocked`.
-- Before the first reading the value shows `--` and the bar is empty in `dim`. CPU shows `--` until the second reading, 2 s after the window opens.
+- Before the first reading the value shows `--` and the bar is empty in `dim`. CPU shows `--` until the second reading, about 2 s after opening on Linux or 5 s on Windows.
 
 ## How it behaves
 
-- It refreshes every 2 s. The bar width animates to the new value over 400ms.
+- It refreshes every 2 s on Linux and every 5 s on Windows. The bar width animates to the new value over 400ms.
 - Nothing is clickable and it has no keys.
 - Agent status doesn't affect it. The rest of the status bar behaves like the shipped one.
-- On a machine without `/proc` (macOS, Windows), the segment is an empty strip in the chrome color.
+- If sampling fails, the meters show `--`. CPU needs two successful readings to recover.
 
 ## Built from
 
@@ -30,20 +37,18 @@ Herdr's shipped main layout with a live CPU and memory meter at the right end of
   `status [row, 28px]` → `status-base [block] mod:workspace-status`, `status-sysmon [block, px 300] mod:sysmon`.
 - **Shipped mods used:** `workspace-chrome`, `spaces`, `agents`, `tabs`, `pane`, `files`, `changes`, `workspace-status`.
 - **`mods/sysmon`:** a `View`.
-  - `init` starts `cx.timer.every(2000, …)` and reads once right away.
-  - Each tick reads `/proc/stat` and `/proc/meminfo` together with `readTextFile` inside `cx.spawn`, then calls `cx.notify()`.
-  - CPU % = 100 × (1 − Δidle / Δtotal) between two ticks. The numbers come from the first `cpu` line of `/proc/stat`: idle = idle + iowait, total = sum of the first eight fields (user through steal). Leave out guest and guest_nice: the kernel already counts them in user and nice.
-  - Memory used = `MemTotal − MemAvailable` (kB), so page cache doesn't count as used.
+  - `init` starts a timer and samples immediately. Each tick skips a sample still in progress and calls `cx.notify()` after a new sample.
+  - CPU % = 100 × (1 − Δidle / Δtotal) between two readings across all cores.
+  - Linux reads both files with `readTextFile`. On the first `cpu` line of `/proc/stat`, idle includes iowait and total sums the first eight fields (user through steal). The kernel already counts guest and guest_nice in user and nice. Memory used is `MemTotal − MemAvailable` from `/proc/meminfo`.
+  - Windows runs `node sample.mjs` via `exec` with a 4 s timeout. The helper sums CPU times from `node:os` and reports physical memory used as `totalmem() − freemem()`. It returns JSON with memory values in KiB.
   - The bar fill uses `.transition("width", 400)`.
-- It doesn't call `exec` or `hc`, doesn't reach the network, and reads no files other than the two under `/proc`.
+- Neither platform needs PowerShell, `hc` or network access.
 
 ## Watch out
 
 - Give each value a fixed width. Otherwise the bars jump sideways whenever the number of digits changes, because the segment is right-aligned.
 - Every `cx.notify()` redraws the whole window. Keep the interval at 2 s or longer, and animate with `.transition` rather than a faster timer.
 - It reads the machine the app runs on. A space on another machine (`machine`) still shows local numbers.
-- If `/proc/stat` and `/proc/meminfo` both read as `null`, treat the platform as unsupported and draw nothing, rather than showing `--` for ever.
-- To support macOS or Windows, add a path that runs a program through `exec` (`vm_stat` and `sysctl` on macOS, PowerShell on Windows) and pick it from `window().platform`. That path is untested.
 - 300px fits `100%` and `30.3/30.3G` at the default zoom. Widen the block for machines with over 99 GiB.
 
 ## Done when
@@ -51,7 +56,6 @@ Herdr's shipped main layout with a live CPU and memory meter at the right end of
 If the mod was renamed on install (its name was taken), use the installed name below.
 
 - `herdr-app check mods/sysmon` passes, and `layout.switch {"name":"sysmon-status"}` shows the meters at the bottom right.
-- Within 4 s of switching, CPU shows a percentage and MEM's used matches `free -h`'s total minus available.
-- Running `yes > /dev/null` on a few cores raises CPU within 4 s, and the bar grows smoothly.
+- On Linux, within 4 s of switching, CPU shows a percentage and MEM's used matches `free -h`'s total minus available.
+- On Windows, check for a CPU percentage after the second reading and compare memory with Task Manager. If both values stay blank, check the Node path and run `node mods/sysmon/sample.mjs` from the Herdr home.
 - While the numbers change (`9%` ↔ `37%`), the bars stay in place.
-- On macOS and Windows the segment is blank and nothing errors. Before installing there, tell the person the meter will stay empty and ask whether they still want the layout.

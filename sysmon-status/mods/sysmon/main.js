@@ -1,11 +1,7 @@
-// Status-bar segment: CPU and memory of the machine running Herdr, from /proc every 2 s.
-// Linux only: without /proc (macOS, Windows) it draws nothing.
-
+// Linux reads /proc every two seconds. Windows samples Node CPU and memory every five seconds.
 import { View, div } from "gpui-kit";
 import { h_flex } from "gpui-base";
-import { theme, readTextFile } from "herdr";
-
-const EVERY_MS = 2000;
+import { theme, readTextFile, checking, exec, appHome, window } from "herdr";
 
 export function cpuTimes(stat) {
   // user..steal only: guest and guest_nice are already counted in user and nice.
@@ -24,33 +20,53 @@ export default class SysMon extends View {
     this.prev = null;
     this.cpu = null;
     this.mem = null;
-    this.unsupported = false;
-    cx.timer.every(EVERY_MS, (cx) => this.refresh(cx));
+    this.busy = false;
+    const platform = window()?.platform;
+    this.windows = platform === "windows";
+    this.unsupported = !this.windows && platform !== "linux";
+    if (checking() || this.unsupported) return;
+    cx.timer.every(this.windows ? 5000 : 2000, (next) => this.refresh(next));
     this.refresh(cx);
   }
 
+  async sample() {
+    if (this.windows) {
+      const result = await exec("node", [appHome() + "/mods/sysmon/sample.mjs"], { timeout: 4000 });
+      if (result.code !== 0) throw new Error("CPU sample failed");
+      return JSON.parse(result.stdout);
+    }
+    const [stat, meminfo] = await Promise.all([readTextFile("/proc/stat"), readTextFile("/proc/meminfo")]);
+    return { cpu: stat && cpuTimes(stat), mem: meminfo && memUsage(meminfo) };
+  }
+
   refresh(cx) {
-    cx.spawn(async (cx) => {
-      const [stat, meminfo] = await Promise.all([readTextFile("/proc/stat"), readTextFile("/proc/meminfo")]);
-      this.unsupported = !stat && !meminfo;
-      if (stat) {
-        const now = cpuTimes(stat);
-        if (this.prev && now.total > this.prev.total) {
-          this.cpu = 100 * (1 - (now.idle - this.prev.idle) / (now.total - this.prev.total));
-        }
-        this.prev = now;
+    if (this.busy) return;
+    this.busy = true;
+    cx.spawn(async (next) => {
+      try {
+        const { cpu, mem } = await this.sample();
+        if (cpu && this.prev && cpu.total > this.prev.total) {
+          const busy = 1 - (cpu.idle - this.prev.idle) / (cpu.total - this.prev.total);
+          this.cpu = Math.max(0, Math.min(100, busy * 100));
+        } else this.cpu = null;
+        this.prev = cpu;
+        this.mem = mem;
+      } catch {
+        this.cpu = this.mem = this.prev = null;
+      } finally {
+        this.busy = false;
+        next.notify();
       }
-      if (meminfo) this.mem = memUsage(meminfo);
-      cx.notify();
     });
   }
 
   render() {
     const t = theme();
+    if (this.unsupported) return h_flex().size_full().bg(t.chrome).border_t(1).border_color(t.border);
     const level = (pct) => (pct >= 90 ? t.blocked : pct >= 75 ? t.foreground : t.muted);
     const gb = (kb) => (kb / 1048576).toFixed(1);
     const memPct = this.mem ? (100 * this.mem.used) / this.mem.total : null;
-    if (this.unsupported) return h_flex().size_full().bg(t.chrome).border_t(1).border_color(t.border);
+
     const BAR = 48;
     const meter = (id, label, pct, text, textW) => h_flex().gap(6).items_center()
       .text_color(pct == null ? t.dim : level(pct))

@@ -31,7 +31,7 @@ const CATALOG = [
   ["handoffs", "handoffs", "Pick a handoff document and resume it with your agent in a new tab"],
   ["gitlab-mr", "gitlab-mr", "GitLab merge requests you review or opened: pipeline, diffs, threads, merge"],
   ["viewer", "viewer", "Ctrl-click a path or a web address to see it in a pane beside the terminal"],
-  ["sysmon", "sysmon-status", "CPU and memory meter in the status bar", ["linux"]],
+  ["sysmon", "sysmon-status", "CPU and memory meter in the status bar", ["windows", "linux"]],
   ["session-restore", "session-restore", "Resume a saved agent conversation in its recovered pane", ["windows", "linux"]],
   ["updates", "updates", "A toast when a new herdr-mods version is out"],
   ["installed", "installed", "This list, and the Mods row in the sidebar"],
