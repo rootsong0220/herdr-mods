@@ -2,6 +2,11 @@
 
 Versions are git tags. The install and update prompts in the README take the latest one, the [`updates`](updates/RECIPE.md) mod announces new ones, and [`installed`](installed/RECIPE.md) shows which one each mod is at. Release with `scripts/release.sh <X.Y.Z>` after adding its section here.
 
+## v0.1.6 — 2026-12-27
+
+- New mod `session-restore` tracks local Codex CLI conversations on Windows and Linux. When Core restores a pane with a fresh shell, the mod checks the terminal identity and prompt before submitting a resume command. Claude Code support requires per-process metadata.
+- `all-in-one` includes the background block on Windows and Linux. The Mods list offers the standalone install on those platforms. Session Restore needs Herdr App 0.1.21+, Core 0.1.23+ and Node.js 24+. See the [recipe](session-restore/RECIPE.md) for platform requirements and verification limits.
+
 ## v0.1.5 — 2026-12-16
 
 - `gitlab-mr`: `Log in` now fixes a refused login even when Herdr was started with a `GITLAB_TOKEN` that has since expired. glab uses that variable before its own login, so logging in again changed nothing. After `Log in` the mod runs glab without `GITLAB_TOKEN`, `GITLAB_ACCESS_TOKEN` and `OAUTH_TOKEN` and uses glab's saved login (`"gitlab_auth": "glab"` in `herdr-mods.json`; remove the key to go back). The error box says when Herdr's own token is the one refused.
