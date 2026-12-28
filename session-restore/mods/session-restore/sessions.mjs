@@ -1,6 +1,6 @@
 // Identify the writer of each saved conversation. Never infer a session from
 // the latest timestamp or directory, which can be shared by unrelated tabs.
-import { existsSync, readdirSync, readFileSync, readlinkSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, join } from "node:path";
 import { execFileSync } from "node:child_process";
@@ -45,29 +45,6 @@ function windowsOwners(threads) {
   return JSON.parse(output.replace(/^\uFEFF/, ""));
 }
 
-function linuxOwners(threads) {
-  const byPath = new Map(threads.map(thread => [thread.file, thread.id]));
-  const processes = [], owners = {};
-  for (const pid of list("/proc").filter(name => /^\d+$/.test(name))) {
-    const root = "/proc/" + pid;
-    try {
-      const stat = readFileSync(join(root, "stat"), "utf8");
-      const end = stat.lastIndexOf(")");
-      const name = stat.slice(stat.indexOf("(") + 1, end);
-      const parent = stat.slice(end + 2).split(" ")[1];
-      processes.push([pid, parent, name].join(":"));
-      if (!name.startsWith("codex")) continue;
-      for (const fd of list(join(root, "fd"))) {
-        try {
-          const id = byPath.get(readlinkSync(join(root, "fd", fd)));
-          if (id) (owners[id] ??= []).push(Number(pid));
-        } catch { /* File descriptor closed during enumeration. */ }
-      }
-    } catch { /* Process exited or belongs to another user. */ }
-  }
-  return {processes, owners};
-}
-
 function claudeSession(pid) {
   const dir = process.env.CLAUDE_CONFIG_DIR || join(homedir(), ".claude");
   try {
@@ -78,7 +55,7 @@ function claudeSession(pid) {
 
 async function discover(requests) {
   const threads = requests.some(r => r.app === "codex") ? await codexThreads() : [];
-  const {processes, owners} = process.platform === "win32" ? windowsOwners(threads) : linuxOwners(threads);
+  const {processes, owners} = windowsOwners(threads);
   const tree = new Map();
   for (const record of processes) {
     const [pid, parent, program] = record.split(":");

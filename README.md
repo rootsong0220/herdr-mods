@@ -14,7 +14,7 @@ Mods and layouts for [Herdr](https://herdr.dev). Each folder is one entry. Its `
 | [`keymap/`](keymap/README.md) | keys | The author's `keys.json` (vim-style pane moves, `ctrl-b` prefix, popup keys), to merge into yours. Not a gallery item |
 | [`viewer/`](viewer/RECIPE.md) | mod | Ctrl/Cmd-click a path or web address in a terminal to see it in a pane beside it: code at the line, markdown, images, pages. Finds paths agents print relative to their repo. |
 | [`updates/`](updates/RECIPE.md) | mod | A toast when a newer version of this repo is out (checked once a day). Needs a 0px block in your layout |
-| [`session-restore/`](session-restore/RECIPE.md) | mod | Tracks local Codex sessions and resumes them in recovered panes on Windows and Linux. Claude Code support requires per-process session metadata |
+| [`session-restore/`](session-restore/RECIPE.md) | mod | Resumes agent conversations in the terminals Core recovers. On Linux a Claude Code hook registers each conversation with Core, and Codex CLI registers its own. On Windows a layout block tracks Codex sessions, and Claude Code support requires per-process session metadata |
 | [`installed/`](installed/RECIPE.md) | mod | A `Mods` row in the sidebar that opens the list of mods installed from this repo, with their versions and what uses them. Update or remove one with a button that starts your agent (suggested key `alt-m`) |
 | [`handoffs/`](handoffs/RECIPE.md) | mod | Popup of your agent handoff documents (`~/.claude/handoffs`), newest first, with a preview. Enter starts your agent in the repo's folder to carry on; Ctrl+O reads the whole document in a Viewer pane (suggested key `ctrl-shift-h`) |
 | [`gitlab-mr/`](gitlab-mr/RECIPE.md) | mod | Popup, or panel beside the panes, of the GitLab merge requests you review or opened (open, merged or closed, a page at a time), from every project. Read the pipeline, each commit's changes, diffs, and the description and review threads as markdown; reply, resolve, approve, merge, rebase or close without the browser (suggested key `ctrl-shift-g`) |
@@ -35,7 +35,7 @@ The original mods were tested on Linux with Herdr 0.1.16–0.1.18. See each row 
 | `projects` | Tested | Written for | Written for | 0.1.16+ | Nothing; PowerShell on Windows for roots outside your home folder |
 | `viewer` | Tested | Written for | Written for | **0.1.17+** (terminal link handlers) | Node 22+, `git`; Chrome, Chromium or Edge for web pages and `.html` |
 | `updates` | Tested | Written for | Written for | 0.1.16+ | `git` |
-| `session-restore` | Ubuntu lookup and recovery logic tested | Unsupported | Isolated Core with a mock agent tested | 0.1.21+ | Core 0.1.23+, Node 24+, Windows PowerShell or Linux /proc |
+| `session-restore` | Recovery of Claude Code and Codex conversations tested in an isolated Core | Unsupported | Isolated Core with a mock agent tested | 0.1.21+ on Windows | Core 0.1.23+. Linux: `python3`, native Claude Code install. Windows: Node 24+, PowerShell |
 | `installed` | Tested (list only) | Written for | Written for | 0.1.16+ | An agent CLI for the buttons (`claude` by default) |
 | `handoffs` | Tested | Written for | Written for | 0.1.17+ | An agent CLI (`claude` by default); `viewer` for Read |
 | `gitlab-mr` | Tested with a real GitLab (lists, details, login, panel); not every write action has been run | Written for | Written for | 0.1.20 (older not checked) | `glab` logged in where Herdr can see it (see its RECIPE); PowerShell on Windows; an agent CLI for Hand to agent |
@@ -82,7 +82,7 @@ Update what I installed from https://github.com/rootsong0220/herdr-mods to the l
 - Find what I installed from it in my Herdr home: the mods (inbox, recent, projects, viewer, sysmon, session-restore, updates, installed, handoffs, gitlab-mr, or the names they were installed under) and the layouts (all-in-one, sysmon-status).
 - For each mod, compare its .herdr-mods-version (older installs have .herdr-mods-commit instead) with the tag, and diff every file against the repo folder. Don't call it up to date without a diff.
 - For each layout, show me the diff against the repo's and ask before changing it. Keep blocks I added myself.
-- Offer session-restore only on Windows and Linux. Check its recipe requirements and explain automatic resume before installing. Omit its status-session-restore block if skipped.
+- Offer session-restore only on Windows and Linux. Check its recipe requirements and explain automatic resume before installing. On Linux it uses a Claude Code hook: ask before adding it to Claude Code's settings.json as the recipe describes, and remove the status-session-restore block an earlier version added to my layout. On Windows, omit that block if skipped.
 - If updates (the update notice) or installed (the Mods list in the sidebar) isn't installed, ask whether to install it, following its RECIPE.md. A layout from this repo that already has their blocks needs both.
 - List the repo's other mods I haven't installed, say in one line what each does (see CHANGELOG.md for new ones), and ask which to install.
 - Replace the files that differ (this is an update, so overwriting is fine), but if I changed a file myself, show the difference and ask first. Redo the renames the recipe lists for mods installed under another name.

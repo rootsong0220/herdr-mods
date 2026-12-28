@@ -1,7 +1,7 @@
 import { View, div } from "gpui-kit";
 import {
   appHome, checking, exec, focused, hc, machines, notify, panes,
-  readTextFile, spaces, terminals, writeTextFile
+  readTextFile, spaces, terminals, window, writeTextFile
 } from "herdr";
 import { agentName, chooseSession, emptyPrompt, freshShell, needsResume, resumeCommand, samePane } from "./restore.js";
 
@@ -65,7 +65,8 @@ function warn(message) {
 
 export default class SessionRestore extends View {
   init(_props, cx) {
-    if (checking()) return;
+    // On Linux claude-hook.py does this job. An older layout can still have this block.
+    if (checking() || window()?.platform !== "windows") return;
     this.file = appHome() + "/session-restore.json";
     this.candidates = new Map();
     this.ended = new Map();
