@@ -16,11 +16,13 @@ When Herdr Core brings back a local terminal after a reboot or Core loss, this m
 - Claude Code from the native installer, so that its process is named `claude`. The hook looks for that name.
 - Codex CLI needs nothing from this mod. Version 0.180.0 registers `codex resume <id> --no-daemon` itself after its first turn. Only a Codex started with `--no-daemon` was checked.
 
+- The hook must be able to read `comm`, `stat`, `cmdline` and `fd/0` of its parent processes in `/proc`, and write to the `/dev/pts/*` terminal `claude` runs in.
+
 Report missing requirements before copying files.
 
 ### Installing
 
-1. Follow AGENTS.md in the Herdr home (`~/.config/herdr-app`, or `$HERDR_APP_HOME`). Copy the whole `mods/session-restore/` folder under the same path there and write the installed tag to its `.herdr-mods-version`. The hook runs from this folder, and `installed` and `updates` track its version there. Do not add a layout block. `installed` therefore shows the mod as not used by any layout or key.
+1. Follow AGENTS.md in the Herdr home (`~/.config/herdr-app`, or `$HERDR_APP_HOME`). Copy the whole `mods/session-restore/` folder under the same path there and write the installed tag to its `.herdr-mods-version`. The hook runs from this folder, `installed` shows its version from there, and the README's update prompt compares it. Do not add a layout block. `installed` therefore shows the mod as not used by any layout or key.
 2. The next step edits Claude Code's settings, which are outside the Herdr home. Explain to the person what the hook does (see [How it works](#how-it-works)) and which file changes, and get their consent first.
 3. The file is `$CLAUDE_CONFIG_DIR/settings.json` if that variable is set, otherwise `~/.claude/settings.json`. Read its existing hooks and the scripts they run. If one already registers `claude --resume` through OSC 7577, do not add another. Tell the person instead.
 4. Back the file up as `settings.json.bak-<date>`. Append this entry to the `hooks.SessionStart` array, creating the array if needed. Keep every existing hook. Replace `<Herdr home>` with the absolute path, and use the installed folder name if you had to rename it.
@@ -33,13 +35,13 @@ Report missing requirements before copying files.
      ]
    }
    ```
-5. Check that the file is still valid JSON (`python3 -m json.tool <file>`) and that the diff against the backup shows only the new entry.
+5. Check that the file is still valid JSON with `python3 -m json.tool <file> >/dev/null`. Compare it with the backup in a script that only reports whether they match once the new entry is left out. The settings can hold credentials, so never print the file or a diff of it. If a check fails, restore the backup.
 6. Tell the person that conversations started before this are not registered until they are reopened or `/clear` is used.
 
 ### How it works
 
 - On each session start the hook finds its parent `claude` process and writes an OSC 7577 sequence (Program Resume Protocol 0.5) to that process's terminal. The sequence holds the process ID, the working directory and the command `claude --resume <id>`, signed with the terminal's `OSC7577_TOKEN`. When Core loses the terminal, it runs that command there instead of opening a shell. When Claude Code exits normally, Core removes the registration.
-- Subagents and non-interactive runs (`claude -p`) are not registered. The hook reads `sessions/<pid>.json` under `CLAUDE_CONFIG_DIR` or `~/.claude` to recognize the latter.
+- Subagents and non-interactive runs (`claude -p`) are not registered. To recognize the latter, the hook looks for `-p` or `--print` in the arguments of the `claude` process and reads `sessions/<pid>.json` under `CLAUDE_CONFIG_DIR` or `~/.claude`.
 - Outside Herdr the hook does nothing. Inside Herdr, when it cannot register a conversation, it appends a line with the time and the reason to `${XDG_STATE_HOME:-~/.local/state}/herdr-mods/session-restore.log`. It never writes the token there. It always exits 0 and prints nothing, because Claude Code adds a `SessionStart` hook's output to the conversation.
 - It makes no network requests.
 
@@ -60,7 +62,7 @@ Those versions used the layout block on Linux too. From v0.1.8 the block does no
 
 ### Removal
 
-Remove the hook entry from Claude Code's `settings.json` first, then the mod folder. In the opposite order, every session start reports a hook error. Ask before deleting `session-restore.log`.
+Back up Claude Code's `settings.json` and remove only the hook whose command runs `claude-hook.py` from the folder you are removing. Keep every other hook, including one the person set up to register `claude --resume` themselves. If no hook runs that file, leave the settings alone. Check the result as in step 5 of [Installing](#installing), then remove the mod folder. In the opposite order, every session start reports a hook error. Ask before deleting `session-restore.log`.
 
 ## Windows
 

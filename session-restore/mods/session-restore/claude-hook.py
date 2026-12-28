@@ -17,10 +17,18 @@ def claude_pid():
 
 
 def interactive(pid):
+    # `claude -p` in a terminal also reports kind "interactive", so its arguments decide.
+    with open(f"/proc/{pid}/cmdline", "rb") as f:
+        args = f.read().split(b"\0")[1:]
+    if b"--" in args:
+        args = args[:args.index(b"--")]
+    if b"-p" in args or b"--print" in args:
+        return False
     config = os.environ.get("CLAUDE_CONFIG_DIR") or os.path.expanduser("~/.claude")
     try:
         with open(f"{config}/sessions/{pid}.json") as f:
-            return json.load(f).get("kind") == "interactive"
+            info = json.load(f)
+        return info.get("kind") == "interactive" and info.get("entrypoint") != "sdk-cli"
     except FileNotFoundError:
         return True
 
