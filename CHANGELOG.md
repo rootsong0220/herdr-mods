@@ -2,6 +2,12 @@
 
 Versions are git tags. The install and update prompts in the README take the latest one, the [`updates`](updates/RECIPE.md) mod announces new ones, and [`installed`](installed/RECIPE.md) shows which one each mod is at. Release with `scripts/release.sh <X.Y.Z>` after adding its section here.
 
+## v0.1.8 — 2026-12-28
+
+- `session-restore` on Linux now uses a Claude Code `SessionStart` hook instead of the layout block. The hook registers `claude --resume <id>` with Core (OSC 7577), and Core runs it when it brings the terminal back. Codex CLI registers itself, so nothing is installed for it. Linux needs `python3` and Core 0.1.23+, and no longer needs Node.js. Windows is unchanged.
+- To update on Linux, remove the `status-session-restore` block from your layout and add the hook to Claude Code's settings. The [recipe](session-restore/RECIPE.md#moving-from-v016-or-v017) has the steps. Until the hook is added, Claude Code conversations are not resumed. A block left in place does nothing on Linux.
+- `all-in-one` keeps the block for Windows. On Linux the install leaves it out and adds the hook.
+
 ## v0.1.7 — 2026-12-27
 
 - `sysmon` now reads CPU and physical memory usage on Windows every 5 seconds using Node.js (22+ recommended). Linux keeps reading `/proc` every 2 seconds.
