@@ -2,6 +2,11 @@
 
 Versions are git tags. The install and update prompts in the README take the latest one, the [`updates`](updates/RECIPE.md) mod announces new ones, and [`installed`](installed/RECIPE.md) shows which one each mod is at. Release with `scripts/release.sh <X.Y.Z>` after adding its section here.
 
+## v0.1.9 — 2027-01-02
+
+- On Windows, Session Restore now tracks local terminal IDs that contain letters, such as `t1d`. It also keeps their saved conversations while Herdr reconnects the panes.
+- If the app window is still initializing when the mod loads, the tracker waits for Windows platform information and starts on a later poll.
+
 ## v0.1.8 — 2026-12-28
 
 - `session-restore` on Linux now uses a Claude Code `SessionStart` hook instead of the layout block. The hook registers `claude --resume <id>` with Core (OSC 7577), and Core runs it when it brings the terminal back. Codex CLI registers itself, so nothing is installed for it. Linux needs `python3` and Core 0.1.23+, and no longer needs Node.js. Windows is unchanged.

@@ -7,6 +7,8 @@ import { agentName, chooseSession, emptyPrompt, freshShell, needsResume, resumeC
 
 const POLL = 3000;
 const REFRESH = 60000;
+// Local Core IDs include letters (e.g. t1d). Never target a remote machine.
+const LOCAL_TERMINAL = /^t[0-9a-z]+$/;
 
 function workspace() {
   if (!machines().some(m => !m.name && m.layout === "ready")) return null;
@@ -22,7 +24,7 @@ function workspace() {
   const live = new Map(terminals().map(t => [t.address, t]));
   const rows = [];
   for (const p of panes()) {
-    if (!tabs.has(p.tab) || !p.terminal || !/^t[0-9]+$/.test(p.terminal)) continue;
+    if (!tabs.has(p.tab) || !p.terminal || !LOCAL_TERMINAL.test(p.terminal)) continue;
     const t = live.get(p.terminal);
     // A partial update during reconnect must not replace a good snapshot.
     if (!t || t.state !== "live" || !t.pid || !t.created_ms) return null;
@@ -66,14 +68,18 @@ function warn(message) {
 export default class SessionRestore extends View {
   init(_props, cx) {
     // On Linux claude-hook.py does this job. An older layout can still have this block.
-    if (checking() || window()?.platform !== "windows") return;
+    if (checking()) return;
+    // Window metadata may be unavailable during startup. Retry on the timer.
+    const platform = window()?.platform;
+    if (platform && platform !== "windows") return;
     this.file = appHome() + "/session-restore.json";
     this.candidates = new Map();
     this.ended = new Map();
     const poll = context => {
-      if (this.busy) return;
-      this.busy = true;
+      if (window()?.platform !== "windows" || this.busy) return;
       context.spawn(async () => {
+        if (this.busy) return;
+        this.busy = true;
         try {
           await this.update();
           this.error = null;
@@ -164,7 +170,7 @@ export default class SessionRestore extends View {
     // A confirmed closed terminal can safely drop out of the next snapshot.
     for (const record of Object.values(saved.sessions)) {
       if (state.panes.some(p => p.address === record.address)) continue;
-      if (!/^t[0-9]+$/.test(record.address)) continue;
+      if (!LOCAL_TERMINAL.test(record.address)) continue;
       const missing = await hc(["get", record.address, "--json"]);
       if (missing.code !== 0) continue;
       const term = JSON.parse(missing.stdout);
